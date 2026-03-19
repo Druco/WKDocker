@@ -190,6 +190,18 @@ void DockerDaemon::requestSetup(int slotIndexIn,
     currentConfig->getConfigItem(STICKY_KEY, sticky);
 }
 
+void DockerDaemon::requestGlobalSettings(QString &pickShortcut)
+{
+    // Return globally stored pick shortcut if available. Default to Meta+Shift+P
+    QString val = m_configFile.value("Global/PickShortcut", "Meta+Shift+P").toString();
+    pickShortcut = val;
+}
+
+void DockerDaemon::setGlobalPickShortcut(const QString &pickShortcut)
+{
+    m_configFile.setValue("Global/PickShortcut", pickShortcut);
+}
+
 // Possible future enhancement - In case we need to keep track for some reason in the future
 void DockerDaemon::onManualMinimizeChange(int slotIndex, bool minimized)
 {

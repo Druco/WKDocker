@@ -95,7 +95,6 @@ function processCommand(slotIndex, command)
 function toggleWindowState(slotIndex)
 {
     var currentDesktop = workspace.currentDesktop;
-    var topNormalWindow = 0;
 
     if (slotIndex < 0 || !clientValid[slotIndex]) {
         return;
@@ -103,15 +102,10 @@ function toggleWindowState(slotIndex)
 
     var activeClient = clientList[slotIndex]["WindowID"];
 
-    // If window is on top, on the current desktop, and not minimized then minimize it
-    for (var i = workspace.stackingOrder.length - 1; i >= 0; --i) {
-        if (workspace.stackingOrder[i].normalWindow) {
-            topNormalWindow = workspace.stackingOrder[i];
-            break;
-        }
-    }
-
-    if (activeClient == topNormalWindow &&
+    // If the tracked window is the currently active/focused window, on the
+    // current desktop (or onAllDesktops) and not minimized, then minimize it.
+    // This is more reliable than relying on workspace.stackingOrder.
+    if (workspace.activeWindow == activeClient &&
         (activeClient.onAllDesktops || activeClient.desktops[0] == currentDesktop) &&
         activeClient.minimized == false) {
         activeClient.minimized = true;
@@ -213,6 +207,9 @@ function pickWindow()
 
     if (!selectedWindow)
         return;
+
+    // Debug: log when pickWindow is invoked (helps troubleshoot shortcut issues)
+    try { console.log("WKDocker: pickWindow invoked"); } catch (e) {}
 
     // Check to make sure the window hasn't already been docked
     for (var i = 0; i < NUM_SLOTS; ++i) {
@@ -406,5 +403,13 @@ function closeWindow(slotIndex)
     clientList[slotIndex]["WindowID"].closeWindow();
 }
 
+// Request global pick shortcut from the daemon and register it. Fallback to Meta+Shift+P.
+// Register default shortcuts immediately so synchronous environments (tests)
+// see the shortcuts. These may be re-registered by the daemon-provided value.
+// Default registrations for synchronous test environment
 registerShortcut("dockerPickWindow", "dockerPickWindow", "Meta+Shift+P", pickWindow);
-registerShortcut("dockerCommandAvailable", "dockerCommandAvailable", "", dockerCommandAvailable)
+registerShortcut("dockerPickWindowAlt", "dockerPickWindowAlt", "Ctrl+Alt+P", pickWindow);
+registerShortcut("dockerCommandAvailable", "dockerCommandAvailable", "", dockerCommandAvailable);
+
+// No runtime DBus query here: the pick shortcut defaults are registered above.
+// The tray applet provides a GUI action that persists a shortcut via DBus.

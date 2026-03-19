@@ -25,6 +25,10 @@
 #include <QTime>
 
 #include "trayitem.h"
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QSettings>
+#include <QtDBus/QDBusInterface>
 
 TrayItem::TrayItem(int slotIndex, QString windowName, QString windowTitle, ConfigSettings *configFile, bool createGui) :
     m_configFile(configFile)
@@ -252,8 +256,27 @@ void TrayItem::createContextMenu()
     m_actionBalloonOnTitleChange->setChecked(boolVal);
     connect(m_actionBalloonOnTitleChange, SIGNAL(triggered(bool)), this, SLOT(setBalloonOnTitleChange(bool)));
     m_optionsMenu->addAction(m_actionBalloonOnTitleChange);
-
+    
     m_contextMenu->addMenu(m_optionsMenu);
+
+    // Add menu item to set the global pick shortcut
+    m_actionSetPickShortcut = new QAction(tr("Set pick shortcut..."), m_contextMenu);
+    connect(m_actionSetPickShortcut, &QAction::triggered, [this]() {
+        bool ok;
+        QString text = QInputDialog::getText(nullptr, tr("Set Pick Shortcut"), tr("Shortcut (e.g. Meta+Shift+P):"), QLineEdit::Normal, QString(), &ok);
+        if (ok && !text.isEmpty()) {
+            // Persist to system-wide settings (so daemon can read it)
+            QSettings settings;
+            settings.setValue("Global/PickShortcut", text);
+
+            // Also inform the daemon via DBus so it can update immediately
+            QDBusInterface iface("org.andtru.wkdocker", "/docker", "org.andtru.wkdocker.DockerDaemon");
+            if (iface.isValid()) {
+                iface.call("setGlobalPickShortcut", text);
+            }
+        }
+    });
+    m_contextMenu->addAction(m_actionSetPickShortcut);
 
     // Save settings menu
     m_optionsMenu->addSeparator();

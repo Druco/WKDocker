@@ -133,6 +133,7 @@ private:
     QAction *m_actionLockToDesktop = nullptr;
     QAction *m_actionBalloonOnTitleChange = nullptr;
     QAction *m_actionToggle = nullptr;
+    QAction *m_actionSetPickShortcut = nullptr;
     QMenu *m_defaultsMenu = nullptr;
     QAction *m_actionSaveSettingsApp = nullptr;
     QAction *m_actionSaveSettingsGlobal = nullptr;

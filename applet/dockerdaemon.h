@@ -63,6 +63,8 @@ public:
                                   bool &iconifyIfMinimized,
                                   bool &lockToDeskTop,
                                   bool &sticky);
+    Q_SCRIPTABLE void requestGlobalSettings(QString &pickShortcut);
+    Q_SCRIPTABLE void setGlobalPickShortcut(const QString &pickShortcut);
 
     Q_SCRIPTABLE void onManualMinimizeChange(int slotIndex, bool minimized);
     Q_SCRIPTABLE void onClientClosed(int slotIndex);
