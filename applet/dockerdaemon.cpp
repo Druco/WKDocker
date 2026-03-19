@@ -32,15 +32,26 @@
 #include "dockerdaemon.h"
 #include "trayitem.h"
 #include "constants.h"
+#include <memory>
+#include <utility>
+#include <QtDBus/QDBusInterface>
+#include <QWidget>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QApplication>
 
-#define SCRIPT_SERVICE_NAME "org.kde.kglobalaccel"
+#include "defaultshortcutinvoker.h"
+#include "defaulttrayitemfactory.h"
 
 /* Constructor */
-DockerDaemon::DockerDaemon(QWidget *parent)
-    : m_iface(QDBusInterface(SCRIPT_SERVICE_NAME, "/component/kwin"))
+DockerDaemon::DockerDaemon(QWidget *parent,
+                           std::unique_ptr<TrayItemFactoryInterface> trayFactory,
+                           std::unique_ptr<ShortcutInvokerInterface> shortcutInvoker)
+    : QObject(parent)
+    , m_configFile(QSettings())
+    , m_registeredDbus(false)
+    , m_trayItemFactory(trayFactory ? std::move(trayFactory) : std::make_unique<DefaultTrayItemFactory>())
+    , m_shortcutInvoker(shortcutInvoker ? std::move(shortcutInvoker) : std::make_unique<DefaultShortcutInvoker>())
 {
     // Setup the DBus connection interface
     auto connection = QDBusConnection::sessionBus();
@@ -56,15 +67,31 @@ DockerDaemon::DockerDaemon(QWidget *parent)
     }
 
     // register DBus object at org.kde.myapp/foobar
-    QDBusConnection::sessionBus().registerService("org.andtru.wkdocker");
-    QDBusConnection::sessionBus().registerObject("/docker", this, QDBusConnection::ExportScriptableContents);
+    bool ok = QDBusConnection::sessionBus().registerService("org.andtru.wkdocker");
+    if (ok) {
+        ok = QDBusConnection::sessionBus().registerObject("/docker", this, QDBusConnection::ExportScriptableContents);
+    }
+    m_registeredDbus = ok;
 }
 
 // Deconstructor
 DockerDaemon::~DockerDaemon()
 {
-    QDBusConnection::sessionBus().unregisterObject("/docker");
-    QDBusConnection::sessionBus().unregisterService("org.andtru.wkdocker");
+    if (m_registeredDbus) {
+        QDBusConnection::sessionBus().unregisterObject("/docker");
+        QDBusConnection::sessionBus().unregisterService("org.andtru.wkdocker");
+        m_registeredDbus = false;
+    }
+
+    // Cleanup any remaining docked windows to avoid leaks in tests
+    for (int i = 0; i < NUM_SLOTS; ++i) {
+        if (m_dockedWindows[i]) {
+            delete m_dockedWindows[i]->config;
+            delete m_dockedWindows[i]->item;
+            delete m_dockedWindows[i];
+            m_dockedWindows[i] = nullptr;
+        }
+    }
 }
 
 /*
@@ -90,7 +117,18 @@ void DockerDaemon::addNewWindow(int slotIndex, QString windowName, QString windo
 
     DockedWindow *currentWindow = new DockedWindow;
     currentWindow->config = new ConfigSettings(m_configFile, windowName);
-    currentWindow->item = new TrayItem(slotIndex, windowName, windowTitle, currentWindow->config);
+    currentWindow->item = m_trayItemFactory->create(slotIndex, windowName, windowTitle, currentWindow->config);
+
+    if (!currentWindow->item) {
+        // Factory declined to create a GUI object (useful for headless tests).
+        // Clean up the config we created and do not register the docked window.
+        delete currentWindow->config;
+        delete currentWindow;
+        // Still notify the kwin script that a setup is available for this slot.
+        updateConfiguration(slotIndex);
+        return;
+    }
+
     m_dockedWindows[slotIndex] = currentWindow;
     connect(currentWindow->item, SIGNAL(about()), this, SLOT(about()));
     connect(currentWindow->item, SIGNAL(updateConfiguration(int)), this, SLOT(updateConfiguration(int)));
@@ -105,12 +143,9 @@ void DockerDaemon::addNewWindow(int slotIndex, QString windowName, QString windo
 // Handle an updateConfiguration call from the kwin script
 void DockerDaemon::updateConfiguration(int slotIndex)
 {
-    if (m_iface.isValid()) {
-        const CommandStruct c = {slotIndex, SetupAvailable};
-        m_commandQueue.enqueue(c);
-        m_iface.call("invokeShortcut", "dockerCommandAvailable");
-        return;
-    }
+    const CommandStruct c = {slotIndex, SetupAvailable};
+    m_commandQueue.enqueue(c);
+    invokeShortcut();
 }
 
 // Handle a requestCommand from the kwin script.
@@ -120,7 +155,9 @@ void DockerDaemon::requestCommand(int &slotIndex, int &command) {
         slotIndex = commandStruct.slotIndex;
         command = commandStruct.command;
     } else {
-        printf("requestCommand: queue was empty\n");
+        // deterministically return -1,-1 to indicate empty
+        slotIndex = -1;
+        command = -1;
     }
 };
 
@@ -134,6 +171,16 @@ void DockerDaemon::requestSetup(int slotIndexIn,
                                 bool &sticky)
 {
     slotIndexOut = slotIndexIn;
+    if (slotIndexIn < 0 || slotIndexIn >= NUM_SLOTS || m_dockedWindows[slotIndexIn] == nullptr) {
+        // default values
+        skipPager = false;
+        skipTaskbar = false;
+        iconifyIfMinimized = DEFAULT_IconifyIfMinimized;
+        lockToDeskTop = DEFAULT_LockToDesktop;
+        sticky = DEFAULT_Sticky;
+        return;
+    }
+
     ConfigSettings *currentConfig = m_dockedWindows[slotIndexIn]->config;
 
     currentConfig->getConfigItem(SKIP_PAGER_KEY, skipPager);
@@ -159,6 +206,15 @@ void DockerDaemon::onClientClosed(int slotIndex)
 
     if (currentWindow == NULL)
         return;
+    // Remove any pending commands referring to this slot
+    QQueue<CommandStruct> filtered;
+    while (!m_commandQueue.isEmpty()) {
+        CommandStruct cs = m_commandQueue.dequeue();
+        if (cs.slotIndex != slotIndex)
+            filtered.enqueue(cs);
+    }
+    m_commandQueue = filtered;
+
     delete currentWindow->config;
     delete currentWindow->item;
     delete currentWindow;
@@ -174,7 +230,9 @@ void DockerDaemon::onClientClosed(int slotIndex)
  */
 void DockerDaemon::onCaptionChanged(int slotIndex, QString newTitle)
 {
-    m_dockedWindows[slotIndex]->item->changeWindowTitle(newTitle);
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) return;
+    if (m_dockedWindows[slotIndex] && m_dockedWindows[slotIndex]->item)
+        m_dockedWindows[slotIndex]->item->changeWindowTitle(newTitle);
 }
 
 /*
@@ -186,7 +244,7 @@ void DockerDaemon::onCaptionChanged(int slotIndex, QString newTitle)
 void DockerDaemon::toggleHideShow(int slotIndex)
 {
     m_commandQueue.enqueue( {slotIndex, ToggleWindowState});
-    m_iface.call("invokeShortcut", "dockerCommandAvailable");
+    invokeShortcut();
 }
 
 /*
@@ -200,7 +258,7 @@ void DockerDaemon::doUndock(int slotIndex)
     DockedWindow *currentWindow = m_dockedWindows[slotIndex];
     if (currentWindow != NULL) {
         m_commandQueue.enqueue( {slotIndex, UndockWindow});
-        m_iface.call("invokeShortcut", "dockerCommandAvailable");
+        invokeShortcut();
 
         delete currentWindow->config;
         delete currentWindow->item;
@@ -211,7 +269,7 @@ void DockerDaemon::doUndock(int slotIndex)
 
 void DockerDaemon::doUndockAll()
 {
-    for (int i; i < NUM_SLOTS; i++) {
+    for (int i = 0; i < NUM_SLOTS; ++i) {
         if (m_dockedWindows[i] != NULL) {
             doUndock(i);
         }
@@ -226,7 +284,7 @@ void DockerDaemon::doUndockAll()
 void DockerDaemon::closeWindow(int slotIndex)
 {
     m_commandQueue.enqueue({slotIndex, CloseWindow});
-    m_iface.call("invokeShortcut", "dockerCommandAvailable");
+    invokeShortcut();
 }
 
 void DockerDaemon::about()
@@ -236,9 +294,20 @@ void DockerDaemon::about()
     aboutBox.setIconPixmap(QPixmap(":/images/kdocker.png"));
     aboutBox.setWindowTitle(tr("About %1 - %2").arg(qApp->applicationName()).arg(qApp->applicationVersion()));
     aboutBox.setText(Constants::ABOUT_MESSAGE);
-    aboutBox.setInformativeText(tr("See %1 for more information.").arg("<a href=\"https://github.com/user-none/KDocker\">https://github.com/user-none/KDocker</a>"));
+    aboutBox.setInformativeText(tr("See %1 for more information.").arg(Constants::WEBSITE));
 
     aboutBox.setStandardButtons(QMessageBox::Ok);
     aboutBox.exec();
 }
 
+void DockerDaemon::showError(const QString &title, const QString &message)
+{
+    QMessageBox::critical(0, title, message);
+}
+
+void DockerDaemon::invokeShortcut()
+{
+    if (m_shortcutInvoker && m_shortcutInvoker->isValid()) {
+        m_shortcutInvoker->invokeShortcut(QStringLiteral("dockerCommandAvailable"));
+    }
+}

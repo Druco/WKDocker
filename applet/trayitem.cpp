@@ -26,7 +26,7 @@
 
 #include "trayitem.h"
 
-TrayItem::TrayItem(int slotIndex, QString windowName, QString windowTitle, ConfigSettings *configFile) :
+TrayItem::TrayItem(int slotIndex, QString windowName, QString windowTitle, ConfigSettings *configFile, bool createGui) :
     m_configFile(configFile)
 {
     m_customIcon = false;
@@ -37,14 +37,19 @@ TrayItem::TrayItem(int slotIndex, QString windowName, QString windowTitle, Confi
 
     updateTitle();
 
-    createContextMenu();
-    this->show();
+    // In unit tests we may want to avoid creating any GUI objects (QMenu, showing
+    // the QSystemTrayIcon, dialogs, etc). The createGui flag lets tests request
+    // a lightweight TrayItem that only manages state and configuration.
+    if (createGui) {
+        createContextMenu();
+        this->show();
 
-    connect(this, &QSystemTrayIcon::activated, this, &TrayItem::toggleWindow);
+        connect(this, &QSystemTrayIcon::activated, this, &TrayItem::toggleWindow);
 
-    QString path;
-    configFile->getConfigItem(CUSTOM_ICON_KEY, path);
-    setCustomIcon(path);
+        QString path;
+        configFile->getConfigItem(CUSTOM_ICON_KEY, path);
+        setCustomIcon(path);
+    }
 }
 
 TrayItem::~TrayItem()

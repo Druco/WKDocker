@@ -83,7 +83,7 @@ function processCommand(slotIndex, command)
         break;
     case SETUP_AVAILABLE:
         getAvailableSetup(slotIndex);
-        break
+        break;
    }
 }
     
@@ -173,32 +173,33 @@ function getAvailableSetup(slotIndex)
              "requestSetup",
              slotIndex,
              function(a,b,c,d,e,f) {var ws = clientList[a];
-                                      if (ws["Initialized"] == false) {
-                                          ws["SkipPager"] = b;
-                                          ws["SkipTaskBar"] = c;
-                                          ws["IcdconifyIfMinimized"] = d;
-                                          ws["LockToDesktop"] = e;
-                                          ws["Sticky"] = f;
-                                          ws["Initialized"] = true;
-                                          clientList[a]["WindowID"].minimized = true;
-                                      } else {
-                                          // Store to local setup vars
-                                          ws["SkipPager"] = b;
-                                          ws["SkipTaskBar"] = c;
-                                          ws["IconifyIfMinimized"] = d;
-                                          ws["LockToDesktop"] = e;
-                                          ws["Sticky"] = f;
+                                       // First-time initialization stores defaults and iconifies
+                                       if (ws["Initialized"] == false) {
+                                           ws["SkipPager"] = b;
+                                           ws["SkipTaskBar"] = c;
+                                           ws["IconifyIfMinimized"] = d;
+                                           ws["LockToDesktop"] = e;
+                                           ws["Sticky"] = f;
+                                           ws["Initialized"] = true;
+                                           if (ws["WindowID"]) ws["WindowID"].minimized = true;
+                                       } else {
+                                           // Store to local setup vars
+                                           ws["SkipPager"] = b;
+                                           ws["SkipTaskBar"] = c;
+                                           ws["IconifyIfMinimized"] = d;
+                                           ws["LockToDesktop"] = e;
+                                           ws["Sticky"] = f;
 
-                                          // Activate those that should be done immediately
-                                          // but only if not minimized
-                                          if (!ws["WindowID"].minimized) {
-                                              ws["WindowID"].skipSwitcher = b;
-                                              ws["WindowID"].skipTaskbar = c;
-                                          }
-                                          ws["WindowID"].onAllDesktops = f;
-                                      }
+                                           // Activate those that should be done immediately
+                                           // but only if not minimized
+                                           if (ws["WindowID"] && !ws["WindowID"].minimized) {
+                                               ws["WindowID"].skipSwitcher = b;
+                                               ws["WindowID"].skipTaskbar = c;
+                                           }
+                                           if (ws["WindowID"]) ws["WindowID"].onAllDesktops = f;
+                                       }
                           }
-             )
+              )
 }
              
 /* This is the only function directly tied to a hotkey that will actually
@@ -209,6 +210,9 @@ function getAvailableSetup(slotIndex)
 function pickWindow()
 {
     var selectedWindow = workspace.activeWindow;
+
+    if (!selectedWindow)
+        return;
 
     // Check to make sure the window hasn't already been docked
     for (var i = 0; i < NUM_SLOTS; ++i) {
@@ -296,7 +300,7 @@ function pickWindow()
     callDBus("org.andtru.wkdocker", 
              "/docker", 
              "org.andtru.wkdocker.DockerDaemon", 
-             "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass);
+             "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass, selectedWindow.caption || "");
 }
 
 /* Callback initiated when a user manually minimizes a window from the
@@ -307,8 +311,8 @@ function onMinimize()
 {
     //Find if one of our windows has changed
     for (var i=0; i<NUM_SLOTS; ++i) {
-        testWindow = clientList[i]["WindowID"];
-        if (clientValid[i] && testWindow.minimized != clientList[i]["Minimized"]) {
+        var testWindow = clientList[i]["WindowID"];
+        if (clientValid[i] && testWindow && testWindow.minimized != clientList[i]["Minimized"]) {
             clientList[i]["Minimized"] = testWindow.minimized;
             if (testWindow.minimized == true) {
                 testWindow.skipTaskbar = true;
@@ -349,7 +353,7 @@ function onClose(slotIndex)
              "/docker",
              "org.andtru.wkdocker.DockerDaemon",
              "onClientClosed",
-             currentClientIndex);
+             slotIndex);
 }
 
 /* Callbacks initiated when the caption (title in the title
@@ -379,7 +383,7 @@ function onCaptionChanged(slotIndex)
              "org.andtru.wkdocker.DockerDaemon",
              "onCaptionChanged",
              slotIndex,
-             clientList[slotIndex]["WindowID"].caption
+             (clientList[slotIndex] && clientList[slotIndex]["WindowID"] ? clientList[slotIndex]["WindowID"].caption : "")
             );
 }
 

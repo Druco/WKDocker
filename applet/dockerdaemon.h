@@ -23,13 +23,17 @@
 #include "constants.h"
 #include "trayitem.h"
 #include "configsettings.h"
+#include "shortcutinvoker.h"
+#include "trayitemfactory.h"
 
 #include <QObject>
 #include <QtDBus/QDBusConnection>
 #include <QSettings>
-#include <QDBusInterface>
 #include <QMainWindow>
+#include <QWidget>
 #include <QQueue>
+#include <QString>
+#include <memory>
 
 class TrayItem;  // Forward reference
 
@@ -39,15 +43,19 @@ struct DockedWindow
     ConfigSettings *config;
 };
 
+// Interfaces live in their own headers now
+
 class DockerDaemon : public QObject
 {
     Q_OBJECT
 
 public:
-    DockerDaemon(QWidget *parent = nullptr);
+    DockerDaemon(QWidget *parent = nullptr,
+                 std::unique_ptr<TrayItemFactoryInterface> trayFactory = nullptr,
+                 std::unique_ptr<ShortcutInvokerInterface> shortcutInvoker = nullptr);
     ~DockerDaemon();
 
-    Q_SCRIPTABLE void addNewWindow(int slotIndex, QString windowName, QString windowTitle);
+    Q_SCRIPTABLE virtual void addNewWindow(int slotIndex, QString windowName, QString windowTitle);
     Q_SCRIPTABLE void requestSetup(int slotIndexIn,
                                   int &slotIndexOut,
                                   bool &skipPager,
@@ -72,9 +80,15 @@ public slots:
 
 private:
     QSettings m_configFile;
-    QDBusInterface m_iface;
-    const char *getSlotCommand(int slotIndex);
     DockedWindow *m_dockedWindows[NUM_SLOTS];
+    bool m_registeredDbus;
+    std::unique_ptr<TrayItemFactoryInterface> m_trayItemFactory;
+    std::unique_ptr<ShortcutInvokerInterface> m_shortcutInvoker;
+
+protected:
+    /* Test seams / overridable hooks */
+    virtual void showError(const QString &title, const QString &message);
+    virtual void invokeShortcut();
 
     /* The values in this enum must match the constants defined
        in the 'main.js' file of the kwin script.

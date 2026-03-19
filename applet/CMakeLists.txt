@@ -16,31 +16,47 @@ find_package(ECM REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 include(KDEInstallDirs)
 
+include(GNUInstallDirs)
+
 INCLUDE_DIRECTORIES(${Qt${QT_VERSION_MAJOR}Widgets_INCLUDE_DIRS})
 
-add_executable(WKDockerApp
-  main.cpp
-  dockerdaemon.h
+# Build core library so tests can link against the same implementation
+add_library(WKDockerCore STATIC
   dockerdaemon.cpp
-  constants.h
   constants.cpp
-  trayitem.h
   trayitem.cpp
-  configsettings.h
   configsettings.cpp
   resources/resources.qrc
 )
-target_link_libraries(WKDockerApp
-                      Qt${QT_VERSION_MAJOR}::Core
-                      Qt${QT_VERSION_MAJOR}::Widgets
-                      Qt${QT_VERSION_MAJOR}::DBus)
+target_include_directories(WKDockerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(WKDockerCore
+  Qt${QT_VERSION_MAJOR}::Core
+  Qt${QT_VERSION_MAJOR}::Widgets
+  Qt${QT_VERSION_MAJOR}::DBus
+)
 
-include(GNUInstallDirs)
+add_executable(WKDockerApp main.cpp)
+target_link_libraries(WKDockerApp WKDockerCore)
+
+# Default impl sources
+target_sources(WKDockerCore PRIVATE
+  defaultshortcutinvoker.cpp
+  defaulttrayitemfactory.cpp
+)
+
+# Enable testing and add test directory if requested
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(tests)
+endif()
+
 install(TARGETS WKDockerApp
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+set(DBUS_EXECUTABLE "${CMAKE_INSTALL_FULL_BINDIR}/WKDockerApp")
 configure_file(dbus-service/org.andtru.wkdocker.service.in
-               ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service)
+               ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service
+               @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service
-        DESTINATION ${KDE_INSTALL_DBUSSERVICEDIR})
+         DESTINATION ${KDE_INSTALL_DBUSSERVICEDIR})

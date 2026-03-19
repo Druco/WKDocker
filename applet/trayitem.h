@@ -75,7 +75,7 @@ class TrayItem : public QSystemTrayIcon
     Q_OBJECT
 
 public:
-    TrayItem(int slotNumber, QString windowName, QString windowTitle, ConfigSettings *configFile);
+    TrayItem(int slotNumber, QString windowName, QString windowTitle, ConfigSettings *configFile, bool createGui = true);
     ~TrayItem();
 
     void changeWindowTitle(QString newTitle);
@@ -123,20 +123,19 @@ private:
     QString m_dockedAppName;
     QString m_windowTitle;
 
-    QMenu *m_contextMenu;
-    QMenu *m_optionsMenu;
-    QAction *m_actionSetIcon;
-    QAction *m_actionSkipTaskbar;
-    QAction *m_actionSkipPager;
-    QAction *m_actionSticky;
-    QAction *m_actionIconifyMinimized;
-    QAction *m_actionLockToDesktop;
-    QAction *m_actionBalloonOnTitleChange;
-    QAction *m_actionToggle;
-    QMenu *m_defaultsMenu;
-    QAction *m_actionSaveSettingsApp;
-    QAction *m_actionSaveSettingsGlobal;
+    QMenu *m_contextMenu = nullptr;
+    QMenu *m_optionsMenu = nullptr;
+    QAction *m_actionSetIcon = nullptr;
+    QAction *m_actionSkipTaskbar = nullptr;
+    QAction *m_actionSkipPager = nullptr;
+    QAction *m_actionSticky = nullptr;
+    QAction *m_actionIconifyMinimized = nullptr;
+    QAction *m_actionLockToDesktop = nullptr;
+    QAction *m_actionBalloonOnTitleChange = nullptr;
+    QAction *m_actionToggle = nullptr;
+    QMenu *m_defaultsMenu = nullptr;
+    QAction *m_actionSaveSettingsApp = nullptr;
+    QAction *m_actionSaveSettingsGlobal = nullptr;
 };
 
 #endif	/* TRAYITEM_H */
-
