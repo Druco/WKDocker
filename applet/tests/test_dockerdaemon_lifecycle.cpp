@@ -13,6 +13,12 @@ void TestDockerDaemonLifecycle::testAddAndClose()
     DockerDaemon d;
     d.addNewWindow(0, "app", "title");
     int slot, cmd;
+    
+    // Drain any startup RescanWindows command first
+    do {
+        d.requestCommand(slot, cmd);
+    } while (slot != -1 && cmd != -1);
+    
     // The daemon should have enqueued a SetupAvailable command for the new window
     d.requestCommand(slot, cmd);
     QCOMPARE(slot, 0);

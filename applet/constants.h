@@ -29,6 +29,7 @@
 #define ALREADY_DOCKED -1
 #define SLOTS_FULL -2
 #define NOT_NORMAL_WINDOW -3
+#define MULTIPLE_MATCHES -4
 
 class Constants : public QObject
 {

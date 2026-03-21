@@ -23,8 +23,10 @@
 #include <QMessageBox>
 #include <QPixmap>
 #include <QTime>
+#include <QTimer>
 
 #include "trayitem.h"
+#include "logging.h"
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QSettings>
@@ -46,7 +48,40 @@ TrayItem::TrayItem(int slotIndex, QString windowName, QString windowTitle, Confi
     // a lightweight TrayItem that only manages state and configuration.
     if (createGui) {
         createContextMenu();
+
+        // Ensure we have at least a default icon before showing the tray
+        // icon. Some environments will refuse to show an icon without a
+        // QIcon set which leads to the "No Icon set" warning and invisible
+        // tray entry. Use the bundled app icon as a sensible default.
+        setIcon(QIcon(":/images/kdocker.png"));
+        // Try showing the tray icon immediately; if the system tray isn't
+        // available yet some desktop environments will ignore the show() call
+        // and the icon will remain invisible. Retry a few times with a timer
+        // so that slow panel startups still receive the icon.
         this->show();
+        if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+            WKDocker::Logging::logWarn(QStringLiteral("System tray not available yet; scheduling retries for tray icon show"));
+            m_showRetryCount = 0;
+            m_showRetryTimer = new QTimer(this);
+            m_showRetryTimer->setInterval(TRAY_SHOW_RETRY_INTERVAL_MS);
+            connect(m_showRetryTimer, &QTimer::timeout, [this]() {
+                ++m_showRetryCount;
+                WKDocker::Logging::logInfo(QStringLiteral("Retrying tray show attempt %1").arg(m_showRetryCount));
+                this->show();
+                if (QSystemTrayIcon::isSystemTrayAvailable() || m_showRetryCount >= MAX_TRAY_SHOW_RETRIES) {
+                    m_showRetryTimer->stop();
+                    m_showRetryTimer->deleteLater();
+                    m_showRetryTimer = nullptr;
+                    if (QSystemTrayIcon::isSystemTrayAvailable())
+                        WKDocker::Logging::logInfo(QStringLiteral("Tray icon visible after retries"));
+                    else
+                        WKDocker::Logging::logWarn(QStringLiteral("Giving up showing tray icon after retries"));
+                }
+            });
+            m_showRetryTimer->start();
+        } else {
+            WKDocker::Logging::logInfo(QString("TrayItem shown for %1").arg(m_dockedAppName));
+        }
 
         connect(this, &QSystemTrayIcon::activated, this, &TrayItem::toggleWindow);
 
@@ -256,6 +291,18 @@ void TrayItem::createContextMenu()
     m_actionBalloonOnTitleChange->setChecked(boolVal);
     connect(m_actionBalloonOnTitleChange, SIGNAL(triggered(bool)), this, SLOT(setBalloonOnTitleChange(bool)));
     m_optionsMenu->addAction(m_actionBalloonOnTitleChange);
+    
+    // Auto dock on launch option
+    QAction *m_actionAutoDock = new QAction(tr("Auto dock on launch"), m_optionsMenu);
+    m_actionAutoDock->setCheckable(true);
+    m_configFile->getConfigItem(AUTODOCK_KEY, boolVal);
+    m_actionAutoDock->setChecked(boolVal);
+    connect(m_actionAutoDock, &QAction::toggled, [this](bool value){
+        m_configFile->setConfigItem(AUTODOCK_KEY, value);
+        m_configFile->saveSettingsApp();
+        emit(updateConfiguration(m_slotIndex));
+    });
+    m_optionsMenu->addAction(m_actionAutoDock);
     
     m_contextMenu->addMenu(m_optionsMenu);
 

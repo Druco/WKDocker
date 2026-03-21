@@ -3,7 +3,9 @@
 
 #include "shortcutinvoker.h"
 #include <QtDBus/QDBusInterface>
+#include <QtDBus/QDBusMessage>
 #include <QString>
+#include <QDebug>
 
 class DefaultShortcutInvoker : public ShortcutInvokerInterface
 {

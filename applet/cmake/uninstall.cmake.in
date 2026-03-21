@@ -1,0 +1,27 @@
+## Generated uninstall helper for WKDockerApp
+# Removes files listed in the install_manifest.txt of the build tree
+
+if(NOT EXISTS "@CMAKE_CURRENT_BINARY_DIR@/install_manifest.txt")
+  message(FATAL_ERROR "install_manifest.txt not found in build dir (@CMAKE_CURRENT_BINARY_DIR@). Run 'cmake --install' from this build dir first.")
+endif()
+
+file(READ "@CMAKE_CURRENT_BINARY_DIR@/install_manifest.txt" _manifest_contents)
+string(REPLACE "\n" ";" _manifest_list "${_manifest_contents}")
+
+foreach(_f ${_manifest_list})
+  if(NOT _f STREQUAL "")
+    # Support staged installs via DESTDIR environment variable: remove $ENV{DESTDIR}<installed-path>
+    set(_target "$ENV{DESTDIR}${_f}")
+    if(EXISTS "${_target}")
+      file(REMOVE "${_target}")
+    endif()
+  endif()
+endforeach()
+
+# The D-Bus service is written at install time by a custom script; ensure we remove it too.
+set(_dbus "$ENV{DESTDIR}@CMAKE_INSTALL_PREFIX@/share/dbus-1/services/org.andtru.wkdocker.service")
+if(EXISTS "${_dbus}")
+  file(REMOVE "${_dbus}")
+endif()
+
+message(STATUS "Uninstall finished (files listed in install_manifest.txt removed, dbus service removed if present)")

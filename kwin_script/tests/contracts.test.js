@@ -22,7 +22,7 @@ assert(js.includes('/docker'));
 
 const daemonEnum = daemonHeader.match(/enum\s+Command\s*\{([\s\S]*?)\}/);
 const jsCommandValues = {};
-const cmdRegex = /const\s+(TOGGLE_WINDOW_STATE|UNDOCK_WINDOW|UNDOCK_ALL|CLOSE_WINDOW|SETUP_AVAILABLE)\s*=\s*(\d+)/g;
+const cmdRegex = /const\s+(TOGGLE_WINDOW_STATE|UNDOCK_WINDOW|UNDOCK_ALL|CLOSE_WINDOW|SETUP_AVAILABLE|RESCAN_WINDOWS)\s*=\s*(\d+)/g;
 let match;
 while ((match = cmdRegex.exec(js)) !== null) {
   jsCommandValues[match[1]] = Number(match[2]);

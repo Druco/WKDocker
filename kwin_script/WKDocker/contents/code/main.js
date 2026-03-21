@@ -24,6 +24,7 @@ const NUM_SLOTS = 10;
 const ALREADY_DOCKED = -1;
 const SLOTS_FULL = -2;
 const NOT_NORMAL_WINDOW = -3;
+const MULTIPLE_MATCHES = -4;
 
 /* These constants must match the values in the Command enum as
    defined in 'dockerdaemon.h' in the applet source code.
@@ -33,6 +34,7 @@ const UNDOCK_WINDOW       = 4002;
 const UNDOCK_ALL          = 4003;
 const CLOSE_WINDOW        = 4004;
 const SETUP_AVAILABLE     = 4005;
+const RESCAN_WINDOWS      = 4006;
 
 var clientList = [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}];
 var clientValid = [false, false, false, false, false, false, false, false, false, false];
@@ -84,7 +86,18 @@ function processCommand(slotIndex, command)
     case SETUP_AVAILABLE:
         getAvailableSetup(slotIndex);
         break;
+    case RESCAN_WINDOWS:
+        rescanWindows();
+        break;
    }
+}
+
+/* Rescan all existing windows and attempt to auto-dock any that match saved configuration */
+function rescanWindows()
+{
+    for (var i = workspace.stackingOrder.length - 1; i >= 0; --i) {
+        maybeAutoDock(workspace.stackingOrder[i]);
+    }
 }
     
 /* Called (eventually) after the user clicks on the icon in the
@@ -230,7 +243,22 @@ function pickWindow()
         return;
     }
         
-    // put the selected window into  the first empty slot 
+    // put the selected window into the first empty slot
+    for (var i = 0; i < NUM_SLOTS; ++i) {
+        if (clientValid[i] == false) {
+            dockWindow(selectedWindow, true);
+            return;
+        }
+    }
+    // There wasn't an empty slot so notify the companion app
+    callDBus("org.andtru.wkdocker", 
+             "/docker", 
+             "org.andtru.wkdocker.DockerDaemon", 
+             "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass, selectedWindow.caption || "");
+}
+
+function dockWindow(selectedWindow, reportErrors)
+{
     for (var i = 0; i < NUM_SLOTS; ++i) {
         if (clientValid[i] == false) {
             currentClientIndex = i;
@@ -240,9 +268,9 @@ function pickWindow()
 
             clientValid[i] = true;
 
-            callDBus("org.andtru.wkdocker", 
-                     "/docker", 
-                     "org.andtru.wkdocker.DockerDaemon", 
+            callDBus("org.andtru.wkdocker",
+                     "/docker",
+                     "org.andtru.wkdocker.DockerDaemon",
                      "addNewWindow", currentClientIndex,
                                      clientList[i]["WindowID"].resourceClass,
                                      clientList[i]["WindowID"].caption);
@@ -293,11 +321,43 @@ function pickWindow()
             return;
         }
     }
-    // There wasn't an empty slot so notify the companion app
-    callDBus("org.andtru.wkdocker", 
-             "/docker", 
-             "org.andtru.wkdocker.DockerDaemon", 
-             "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass, selectedWindow.caption || "");
+    if (reportErrors)
+        callDBus("org.andtru.wkdocker",
+                 "/docker",
+                 "org.andtru.wkdocker.DockerDaemon",
+                 "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass, selectedWindow.caption || "");
+}
+
+function maybeAutoDock(win)
+{
+    if (!win) return;
+    if (!win.normalWindow) return;
+    if (!win.managed) return;
+    if (win.deleted) return;
+    // transient/ splash filtering if available
+    if (win.transient) return;
+
+    // Idempotence guard: skip if already docked
+    for (var i = 0; i < NUM_SLOTS; ++i) {
+        if (clientValid[i] && clientList[i]["WindowID"] === win) {
+            return;
+        }
+    }
+
+    var appKey = win.resourceClass;
+    var winCaption = win.caption || "";
+    
+    callDBus("org.andtru.wkdocker",
+             "/docker",
+             "org.andtru.wkdocker.DockerDaemon",
+             "shouldAutoDock", appKey, winCaption,
+             function(enabled) {
+                 if (enabled) {
+                     // don't report errors when auto-docking
+                     dockWindow(win, false);
+                 }
+             }
+            );
 }
 
 /* Callback initiated when a user manually minimizes a window from the
@@ -413,3 +473,13 @@ registerShortcut("dockerCommandAvailable", "dockerCommandAvailable", "", dockerC
 
 // No runtime DBus query here: the pick shortcut defaults are registered above.
 // The tray applet provides a GUI action that persists a shortcut via DBus.
+
+// Subscribe to windowAdded for auto-dock
+try {
+    workspace.windowAdded.connect(function(win) { maybeAutoDock(win); });
+} catch (e) {}
+
+// One-time scan of existing windows on bootstrap
+try {
+    rescanWindows();
+} catch (e) {}

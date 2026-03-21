@@ -39,9 +39,12 @@
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QApplication>
+#include <QDebug>
+#include <new>
 
 #include "defaultshortcutinvoker.h"
 #include "defaulttrayitemfactory.h"
+#include "logging.h"
 
 /* Constructor */
 DockerDaemon::DockerDaemon(QWidget *parent,
@@ -65,6 +68,8 @@ DockerDaemon::DockerDaemon(QWidget *parent,
     for (int i=0; i<NUM_SLOTS; i++) {
         m_dockedWindows[i] = NULL;
     }
+    m_configFileName = m_configFile.fileName();
+    m_configFileFormat = m_configFile.format();
 
     // register DBus object at org.kde.myapp/foobar
     bool ok = QDBusConnection::sessionBus().registerService("org.andtru.wkdocker");
@@ -72,6 +77,25 @@ DockerDaemon::DockerDaemon(QWidget *parent,
         ok = QDBusConnection::sessionBus().registerObject("/docker", this, QDBusConnection::ExportScriptableContents);
     }
     m_registeredDbus = ok;
+
+    // Prepare retry timer for robust invoker notifications: sometimes the
+    // QDBus service used to synthesize a global hotkey isn't immediately
+    // available. Retry a few times to improve reliability in transient
+    // environments (session startup, slow desktops).
+    m_shortcutRetryTimer = new QTimer(this);
+    m_shortcutRetryTimer->setInterval(SHORTCUT_RETRY_INTERVAL_MS);
+    connect(m_shortcutRetryTimer, &QTimer::timeout, this, &DockerDaemon::tryInvokeShortcutRetry);
+
+    // Enqueue a RescanWindows command to ask the KWin script to check existing
+    // windows and auto-dock any that match saved configuration. This handles
+    // the case where the daemon restarted while windows are already running.
+    if (m_registeredDbus) {
+        const CommandStruct c = {-1, RescanWindows};
+        m_commandQueue.enqueue(c);
+        invokeShortcut();
+    }
+
+    WKDocker::Logging::logInfo(QStringLiteral("DockerDaemon constructed; dbus registered=%1").arg(m_registeredDbus));
 }
 
 // Deconstructor
@@ -138,6 +162,11 @@ void DockerDaemon::addNewWindow(int slotIndex, QString windowName, QString windo
     connect(currentWindow->item, SIGNAL(toggleHideShow(int)), this, SLOT(toggleHideShow(int)));
 
     updateConfiguration(slotIndex);
+
+    // Mark this application to auto-dock on future launches with this specific caption
+    currentWindow->config->setConfigItem(AUTODOCK_KEY, true);
+    currentWindow->config->setConfigItem(DOCKED_CAPTION_KEY, windowTitle);
+    currentWindow->config->saveSettingsApp();
 }
 
 // Handle an updateConfiguration call from the kwin script
@@ -195,6 +224,66 @@ void DockerDaemon::requestGlobalSettings(QString &pickShortcut)
     // Return globally stored pick shortcut if available. Default to Meta+Shift+P
     QString val = m_configFile.value("Global/PickShortcut", "Meta+Shift+P").toString();
     pickShortcut = val;
+}
+
+void DockerDaemon::shouldAutoDock(const QString &appKey, const QString &caption, bool &enabled)
+{
+    // First check runtime docked windows (in case daemon is running with docked windows)
+    int runtimeMatchCount = 0;
+    bool runtimeCaptionMatches = false;
+    
+    for (int i = 0; i < NUM_SLOTS; ++i) {
+        if (m_dockedWindows[i] != nullptr) {
+            ConfigSettings *cfg = m_dockedWindows[i]->config;
+            QString storedCaption;
+            cfg->getConfigItem(DOCKED_CAPTION_KEY, storedCaption);
+            bool autoDockEnabled = false;
+            cfg->getConfigItem(AUTODOCK_KEY, autoDockEnabled);
+            
+            if (autoDockEnabled) {
+                runtimeMatchCount++;
+                if (storedCaption == caption) {
+                    runtimeCaptionMatches = true;
+                }
+            }
+        }
+    }
+    
+    // If runtime has matching docked window, use that result
+    if (runtimeMatchCount > 0) {
+        if (runtimeMatchCount > 1 && !runtimeCaptionMatches) {
+            enabled = false;
+            qWarning() << "WKDocker: Multiple windows from" << appKey << "are docked, cannot auto-dock ambiguous window:" << caption;
+        } else if ((runtimeMatchCount == 1 && runtimeCaptionMatches) || (runtimeMatchCount > 0 && runtimeCaptionMatches)) {
+            enabled = true;
+        } else {
+            enabled = false;
+        }
+        return;
+    }
+    
+    // No runtime matches - check persisted config for this appKey
+    m_configFile.beginGroup(appKey);
+    bool autoDockEnabled = m_configFile.value(AUTODOCK_KEY, false).toBool();
+    QString storedCaption = m_configFile.value(DOCKED_CAPTION_KEY, QString()).toString();
+    m_configFile.endGroup();
+    
+    if (autoDockEnabled && storedCaption == caption) {
+        enabled = true;
+    } else {
+        enabled = false;
+    }
+}
+
+void DockerDaemon::setConfigFile(const QSettings &settings)
+{
+    // Store provided settings info and reopen internal settings from same file
+    m_configFileName = settings.fileName();
+    m_configFileFormat = settings.format();
+    // QSettings is non-copyable. Reconstruct the member in-place to point at the
+    // requested backend/file so subsequent reads use the same file as the test.
+    m_configFile.~QSettings();
+    new (&m_configFile) QSettings(m_configFileName, m_configFileFormat);
 }
 
 void DockerDaemon::setGlobalPickShortcut(const QString &pickShortcut)
@@ -272,6 +361,10 @@ void DockerDaemon::doUndock(int slotIndex)
         m_commandQueue.enqueue( {slotIndex, UndockWindow});
         invokeShortcut();
 
+        // Before removing, clear the AutoDockOnLaunch flag so future launches are not auto-docked
+        currentWindow->config->setConfigItem(AUTODOCK_KEY, false);
+        currentWindow->config->saveSettingsApp();
+
         delete currentWindow->config;
         delete currentWindow->item;
         delete currentWindow;
@@ -321,5 +414,35 @@ void DockerDaemon::invokeShortcut()
 {
     if (m_shortcutInvoker && m_shortcutInvoker->isValid()) {
         m_shortcutInvoker->invokeShortcut(QStringLiteral("dockerCommandAvailable"));
+        // reset retry state
+        if (m_shortcutRetryTimer->isActive()) {
+            m_shortcutRetryTimer->stop();
+            m_shortcutRetryCount = 0;
+        }
+        return;
+    }
+
+    // If invoker isn't valid right now, start retrying for a short period.
+    if (!m_shortcutRetryTimer->isActive()) {
+        m_shortcutRetryCount = 0;
+        m_shortcutRetryTimer->start();
+    }
+}
+
+void DockerDaemon::tryInvokeShortcutRetry()
+{
+    if (m_shortcutInvoker && m_shortcutInvoker->isValid()) {
+        m_shortcutInvoker->invokeShortcut(QStringLiteral("dockerCommandAvailable"));
+        m_shortcutRetryTimer->stop();
+        m_shortcutRetryCount = 0;
+        return;
+    }
+
+    ++m_shortcutRetryCount;
+    if (m_shortcutRetryCount >= MAX_SHORTCUT_RETRIES) {
+        // Give up for now; leave queue intact so script can poll later
+        m_shortcutRetryTimer->stop();
+        m_shortcutRetryCount = 0;
+        qWarning() << "DockerDaemon::invokeShortcut: giving up after retries";
     }
 }

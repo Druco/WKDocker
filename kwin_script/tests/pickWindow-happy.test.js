@@ -5,6 +5,9 @@ import { loadMain, fakeWindow } from './test_utils/load-main.js';
 test('pickWindow selects first free slot and enqueues addNewWindow', () => {
   const { context, callLog, consts } = loadMain();
   const win = fakeWindow({ caption: 'Happy' });
+  // ensure no existing dock for this appKey
+  context.clientList[0] = {};
+  context.clientValid[0] = false;
   context.workspace.activeWindow = win;
   context.pickWindow();
   assert.equal(callLog.length, 1);

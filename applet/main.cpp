@@ -25,6 +25,9 @@ int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
 
+    // Ensure application-level icon is set so desktop environments can pick it up
+    app.setWindowIcon(QIcon(":/images/kdocker.png"));
+
     app.setOrganizationName(Constants::ORG_NAME);
     app.setOrganizationDomain(Constants::DOM_NAME);
     app.setApplicationName(Constants::APP_NAME);

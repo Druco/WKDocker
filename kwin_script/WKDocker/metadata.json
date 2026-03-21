@@ -8,7 +8,7 @@
             }
         ],
         "Description": "Allows windows to be docked to the systemtray",
-        "Icon": "preferences-system-windows-script-test",
+        "Icon": "WKDocker",
         "Id": "WKDocker",
         "License": "GPL",
         "Name": "WKDocker"

@@ -41,19 +41,53 @@ Build the KWin script (packaging)
 
 ```sh
 cd kwin_script
+# Build the packaged KWin script archive
 make
-sudo make install
+# Install the script into a chosen prefix. Use DESTDIR when creating a staged
+# filesystem for package builders. Example (staged install into ./stage):
+# DESTDIR="$PWD/stage" make install PREFIX=/usr/local/wkdocker-test
+# Installed files will land under $DESTDIR$PREFIX/share/kwin/scripts/WKDocker
+make install PREFIX=/usr/local/wkdocker-test
 # the resulting package is kwin_script/Docker.kwinscript
+```
+
+Uninstall notes
+---------------
+
+You can uninstall components individually or use the root helper.
+
+Applet uninstall (requires the same build dir used for install):
+
+```sh
+# from repo root - assumes applet/build was used for cmake
+make uninstall-applet BUILD_DIR=applet/build
+# or, using cmake directly in the build dir
+DESTDIR="$PWD/stage" cmake --build applet/build --target uninstall
+```
+
+KWin script uninstall:
+
+```sh
+make -C kwin_script uninstall PREFIX=/usr DESTDIR="$PWD/stage"
+```
+
+Root uninstall (delegates to both components):
+
+```sh
+make uninstall BUILD_DIR=applet/build PREFIX=/usr DESTDIR="$PWD/stage"
 ```
 
 Build the daemon (out-of-source)
 
 ```sh
 cd applet
+# Configure with a chosen install prefix
 mkdir -p build && cd build
-cmake .. -DBUILD_TESTING=ON
+cmake .. -DBUILD_TESTING=ON -DCMAKE_INSTALL_PREFIX=/usr/local/wkdocker-test
 cmake --build . --parallel
 ctest --test-dir . --output-on-failure -V
+# Staged install example for package builders:
+# rm -rf stage && DESTDIR="$PWD/stage" cmake --install .
 sudo cmake --install .
 ```
 

@@ -34,6 +34,7 @@
 #include <QQueue>
 #include <QString>
 #include <memory>
+#include <QTimer>
 
 class TrayItem;  // Forward reference
 
@@ -65,6 +66,9 @@ public:
                                   bool &sticky);
     Q_SCRIPTABLE void requestGlobalSettings(QString &pickShortcut);
     Q_SCRIPTABLE void setGlobalPickShortcut(const QString &pickShortcut);
+    Q_SCRIPTABLE void shouldAutoDock(const QString &appKey, const QString &caption, bool &enabled);
+    // Test seam: allow injecting config for unit tests
+    void setConfigFile(const QSettings &settings);
 
     Q_SCRIPTABLE void onManualMinimizeChange(int slotIndex, bool minimized);
     Q_SCRIPTABLE void onClientClosed(int slotIndex);
@@ -82,6 +86,8 @@ public slots:
 
 private:
     QSettings m_configFile;
+    QString m_configFileName;
+    QSettings::Format m_configFileFormat;
     DockedWindow *m_dockedWindows[NUM_SLOTS];
     bool m_registeredDbus;
     std::unique_ptr<TrayItemFactoryInterface> m_trayItemFactory;
@@ -92,6 +98,15 @@ protected:
     virtual void showError(const QString &title, const QString &message);
     virtual void invokeShortcut();
 
+private slots:
+    void tryInvokeShortcutRetry();
+
+private:
+    QTimer *m_shortcutRetryTimer{nullptr};
+    int m_shortcutRetryCount{0};
+    static constexpr int MAX_SHORTCUT_RETRIES = 5;
+    static constexpr int SHORTCUT_RETRY_INTERVAL_MS = 1000; // 1s
+
     /* The values in this enum must match the constants defined
        in the 'main.js' file of the kwin script.
     */
@@ -100,7 +115,8 @@ protected:
         UndockWindow,
         UndockAll,
         CloseWindow,
-        SetupAvailable
+        SetupAvailable,
+        RescanWindows
     };
 
     struct CommandStruct

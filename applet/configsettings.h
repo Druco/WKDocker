@@ -30,8 +30,11 @@
 #define SKIP_TASKBAR_KEY          "SkipTaskbar"
 #define ICONIFY_IF_MINIMIZED_KEY  "IconifyIfMinimized"
 #define LOCK_TO_DESKTOP_KEY       "LockToDeskTop"
+#define AUTODOCK_KEY              "AutoDockOnLaunch"
+#define DOCKED_CAPTION_KEY        "DockedCaption"
 
 #define DEFAULT_CustomIcon          QString()
+#define DEFAULT_DockedCaption       QString()
 #define DEFAULT_BalloonTimeout      4000       // 4 seconds
 #define DEFAULT_SkipTaskbar         false
 #define DEFAULT_SkipPager           false
@@ -39,6 +42,7 @@
 #define DEFAULT_IconifyIfMinimized  true
 #define DEFAULT_LockToDesktop       true       // Restore to original desktop (default) else restore to active desktop
 #define DEFAULT_BalloonOnTitleChange false
+#define DEFAULT_AutoDockOnLaunch    false
 
 
 class ConfigSettings : public QObject
@@ -52,6 +56,7 @@ public:
     void setConfigItem(QString key, int val);
     void setConfigItem(QString key, bool val);
     void setConfigItem(QString key, QString val);
+    void getConfigItem(QString key, bool& val, bool dummy);
     void saveSettingsGlobal();
     void saveSettingsApp();
 
@@ -59,11 +64,13 @@ private:
     QSettings& m_configFile;
     QString m_windowName;
     QString m_customIcon;
+    QString m_dockedCaption;
     bool m_sticky;
     bool m_skipTaskbar;
     bool m_skipPager;
     bool m_iconifyIfMinimized;
     bool m_lockToDesktop;
     bool m_balloonOnTitleChange;
+    bool m_autoDockOnLaunch;
 };
 #endif // CONFIGSETTINGS_H_INCLUDED_

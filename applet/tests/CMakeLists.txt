@@ -10,6 +10,10 @@ set(TEST_SOURCES
   test_dockerdaemon_trayfactory_injection.cpp
   test_dockerdaemon_injection.cpp
   test_trayitem_toggle_actions.cpp
+  test_configsettings_autodock.cpp
+  test_dockerdaemon_shouldautodock.cpp
+  test_dockerdaemon_autodock_flags.cpp
+  test_dockerdaemon_shortcut_retry.cpp
 )
 
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test Core Widgets DBus)

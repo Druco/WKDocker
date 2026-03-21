@@ -26,6 +26,7 @@ add_library(WKDockerCore STATIC
   constants.cpp
   trayitem.cpp
   configsettings.cpp
+  logging.cpp
   resources/resources.qrc
 )
 target_include_directories(WKDockerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -54,9 +55,17 @@ install(TARGETS WKDockerApp
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
-set(DBUS_EXECUTABLE "${CMAKE_INSTALL_FULL_BINDIR}/WKDockerApp")
-configure_file(dbus-service/org.andtru.wkdocker.service.in
-               ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service
+
+# Write the D-Bus service file at install time so the Exec= path reflects
+# the chosen install prefix and bindir. When users perform a staged install
+# with DESTDIR set (eg. DESTDIR="$PWD/stage" cmake --install ...), the
+# install-time script will write into $ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/...
+install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/install-dbus-service.cmake")
+
+# Provide an uninstall target that removes files listed in the install manifest
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/uninstall.cmake.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/uninstall.cmake"
                @ONLY)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service
-         DESTINATION ${KDE_INSTALL_DBUSSERVICEDIR})
+add_custom_target(uninstall
+                  COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_BINARY_DIR}/uninstall.cmake"
+                  COMMENT "Uninstall WKDockerApp (removes files from install_manifest.txt)")

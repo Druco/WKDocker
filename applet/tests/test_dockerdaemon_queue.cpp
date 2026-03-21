@@ -12,7 +12,14 @@ private slots:
 void TestDockerDaemonQueue::testEmptyQueue()
 {
     DockerDaemon d;
+    // The daemon may have enqueued RescanWindows command on startup,
+    // so drain the queue first
     int slot, cmd;
+    do {
+        d.requestCommand(slot, cmd);
+    } while (slot != -1 && cmd != -1);
+    
+    // Now verify queue is empty
     d.requestCommand(slot, cmd);
     QCOMPARE(slot, -1);
     QCOMPARE(cmd, -1);
@@ -21,8 +28,14 @@ void TestDockerDaemonQueue::testEmptyQueue()
 void TestDockerDaemonQueue::testEnqueueDequeue()
 {
     DockerDaemon d;
-    d.toggleHideShow(2);
+    // Drain any startup commands first
     int slot, cmd;
+    do {
+        d.requestCommand(slot, cmd);
+    } while (slot != -1 && cmd != -1);
+    
+    // Now enqueue our test command
+    d.toggleHideShow(2);
     d.requestCommand(slot, cmd);
     QCOMPARE(slot, 2);
     QCOMPARE(cmd, 4001);

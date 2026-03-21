@@ -31,6 +31,7 @@
 #include <QString>
 #include <QSystemTrayIcon>
 #include <QSettings>
+#include <QTimer>
 
 class DockerDaemon;
 
@@ -137,6 +138,10 @@ private:
     QMenu *m_defaultsMenu = nullptr;
     QAction *m_actionSaveSettingsApp = nullptr;
     QAction *m_actionSaveSettingsGlobal = nullptr;
+    QTimer *m_showRetryTimer = nullptr;
+    int m_showRetryCount = 0;
+    static constexpr int MAX_TRAY_SHOW_RETRIES = 5;
+    static constexpr int TRAY_SHOW_RETRY_INTERVAL_MS = 1000; // 1s
 };
 
 #endif	/* TRAYITEM_H */
