@@ -2,14 +2,17 @@ PREFIX ?= /usr
 DESTDIR ?=
 BUILD_DIR ?= applet/build
 
-.PHONY: help build clean install uninstall \
+.PHONY: all help build clean install uninstall \
 	build-applet build-kwin_script \
 	clean-applet clean-kwin_script \
 	install-applet install-kwin_script \
 	uninstall uninstall-applet uninstall-kwin_script
 
+# Default target - build both components
+all: build
+
 help:
-	@echo "Usage: make [target]"
+	@echo "Usage: make [target] - default target is 'build'"
 	@echo ""
 	@echo "Build targets:"
 	@echo "  build              - build both applet and kwin_script"
