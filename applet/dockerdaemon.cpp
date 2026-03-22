@@ -39,6 +39,7 @@
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QApplication>
+#include <QIcon>
 #include <QDebug>
 #include <new>
 
@@ -396,7 +397,7 @@ void DockerDaemon::about()
 {
     QMessageBox aboutBox;
 
-    aboutBox.setIconPixmap(QPixmap(":/images/kdocker.png"));
+    aboutBox.setIconPixmap(QIcon::fromTheme("view-conceal").pixmap(64, 64));
     aboutBox.setWindowTitle(tr("About %1 - %2").arg(qApp->applicationName()).arg(qApp->applicationVersion()));
     aboutBox.setText(Constants::ABOUT_MESSAGE);
     aboutBox.setInformativeText(tr("See %1 for more information.").arg(Constants::WEBSITE));

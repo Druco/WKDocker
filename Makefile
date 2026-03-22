@@ -70,10 +70,6 @@ install-applet:
 
 install-kwin_script:
 	$(MAKE) -C kwin_script install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)"
-	@echo "Verifying kwin_script install..."
-	-mkdir -p "$(DESTDIR)$(PREFIX)/share/kwin/scripts" "$(DESTDIR)$(PREFIX)/share/icons/hicolor/128x128/apps"
-	-unzip -o -d "$(DESTDIR)$(PREFIX)/share/kwin/scripts" kwin_script/Docker.kwinscript
-	-cp -f applet/resources/images/kdocker.png "$(DESTDIR)$(PREFIX)/share/icons/hicolor/128x128/apps/WKDocker.png"
 
 # Uninstall both components
 uninstall: uninstall-applet uninstall-kwin_script

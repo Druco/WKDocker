@@ -53,7 +53,7 @@ TrayItem::TrayItem(int slotIndex, QString windowName, QString windowTitle, Confi
         // icon. Some environments will refuse to show an icon without a
         // QIcon set which leads to the "No Icon set" warning and invisible
         // tray entry. Use the bundled app icon as a sensible default.
-        setIcon(QIcon(":/images/kdocker.png"));
+        setIcon(QIcon::fromTheme("view-conceal"));
         // Try showing the tray icon immediately; if the system tray isn't
         // available yet some desktop environments will ignore the show() call
         // and the icon will remain invisible. Retry a few times with a timer
@@ -133,11 +133,10 @@ void TrayItem::setCustomIcon(QString path)
     QPixmap customIcon;
     if (customIcon.load(path)) {
         m_settings.sCustomIcon = path;
+        setIcon(QIcon(customIcon));
     } else {
-        customIcon.load(":/images/question.png");
+        setIcon(QIcon::fromTheme("messagebox-question"));
     }
-
-    setIcon(QIcon(customIcon));
 }
 
 void TrayItem::selectCustomIcon(bool value)
@@ -239,12 +238,12 @@ void TrayItem::createContextMenu()
 
     m_contextMenu = new QMenu();
 
-    m_contextMenu->addAction(QIcon(":/images/about.png"), tr("About %1").arg(qApp->applicationName()), this, SIGNAL(about()));
+    m_contextMenu->addAction(QIcon::fromTheme("help-about"), tr("About %1").arg(qApp->applicationName()), this, SIGNAL(about()));
     m_contextMenu->addSeparator();
 
     // Options menu
     m_optionsMenu = new QMenu(tr("Options"), m_contextMenu);
-    m_optionsMenu-> setIcon(QIcon(":/images/options.png"));
+    m_optionsMenu-> setIcon(QIcon::fromTheme("configure"));
 
     m_actionSetIcon = new QAction(tr("Set icon..."), m_optionsMenu);
     connect(m_actionSetIcon, SIGNAL(triggered(bool)), this, SLOT(selectCustomIcon(bool)));
@@ -328,7 +327,7 @@ void TrayItem::createContextMenu()
     // Save settings menu
     m_optionsMenu->addSeparator();
     m_defaultsMenu = new QMenu(tr("Save settings"), m_optionsMenu);
-    m_defaultsMenu-> setIcon(QIcon(":/images/config.png"));
+    m_defaultsMenu-> setIcon(QIcon::fromTheme("document-save"));
 
     m_actionSaveSettingsApp = new QAction(tr("%1 only").arg(m_dockedAppName), m_defaultsMenu);
     connect(m_actionSaveSettingsApp, SIGNAL(triggered()), this, SLOT(saveSettingsApp()));
@@ -345,7 +344,7 @@ void TrayItem::createContextMenu()
     m_contextMenu->addSeparator();
 
     m_contextMenu->addAction(tr("Undock"), this, SLOT(doUndock()));
-    m_contextMenu->addAction(QIcon(":/images/close.png"), tr("Close"), this, SLOT(closeWindow()));
+    m_contextMenu->addAction(QIcon::fromTheme("window-close"), tr("Close"), this, SLOT(closeWindow()));
 
     setContextMenu(m_contextMenu);
 }

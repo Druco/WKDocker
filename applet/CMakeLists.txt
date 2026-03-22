@@ -27,7 +27,6 @@ add_library(WKDockerCore STATIC
   trayitem.cpp
   configsettings.cpp
   logging.cpp
-  resources/resources.qrc
 )
 target_include_directories(WKDockerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(WKDockerCore
