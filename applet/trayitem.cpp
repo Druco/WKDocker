@@ -36,6 +36,7 @@ TrayItem::TrayItem(int slotIndex, QString windowName, QString windowTitle, Confi
     m_configFile(configFile)
 {
     m_customIcon = false;
+    m_windowIconPath = QString();
     m_slotIndex = slotIndex;
 
     m_dockedAppName = windowName;
@@ -129,14 +130,111 @@ void TrayItem::saveSettingsApp()
 
 void TrayItem::setCustomIcon(QString path)
 {
-    m_customIcon = true;
+    // Пустой путь — сброс флага
+    if (path.isEmpty()) {
+        m_customIcon = false;
+        return;
+    }
+    
     QPixmap customIcon;
     if (customIcon.load(path)) {
+        m_customIcon = true;
         m_settings.sCustomIcon = path;
         setIcon(QIcon(customIcon));
     } else {
-        setIcon(QIcon::fromTheme("messagebox-question"));
+        // Файл не найден или битый — сброс
+        m_customIcon = false;
+        WKDocker::Logging::logWarn(QStringLiteral("setCustomIcon: file not found or invalid: %1").arg(path));
     }
+}
+
+void TrayItem::setWindowIconFromFile(QString iconPath, QString resourceClass)
+{
+    WKDocker::Logging::logInfo(QStringLiteral("setWindowIconFromFile called: iconPath='%1', resourceClass='%2', m_customIcon=%3")
+        .arg(iconPath).arg(resourceClass).arg(m_customIcon));
+
+    // Skip window icon if custom icon is set by user
+    if (m_customIcon) {
+        WKDocker::Logging::logInfo(QStringLiteral("setWindowIconFromFile: SKIP - m_customIcon is true, user manually set icon"));
+        return;
+    }
+
+    m_windowIconPath = resourceClass;
+
+    // First try: load from file (actual window icon)
+    if (!iconPath.isEmpty()) {
+        QPixmap pixmap;
+        if (pixmap.load(iconPath)) {
+            setIcon(QIcon(pixmap));
+            WKDocker::Logging::logInfo(QStringLiteral("Icon loaded from file: %1").arg(iconPath));
+            return;
+        }
+    }
+
+    // Second try: fallback to theme icon with smart variations
+    QStringList iconVariants;
+    if (!resourceClass.isEmpty()) {
+        // Generate variations of the resourceClass
+        iconVariants.append(resourceClass);
+        iconVariants.append(resourceClass.toLower());
+        iconVariants.append(resourceClass.toLower().replace("-", ""));
+        iconVariants.append(resourceClass.toLower().replace("_", ""));
+
+        // Extract first word (e.g., "Thorium" from "Thorium-browser")
+        int dashPos = resourceClass.indexOf('-');
+        int underscorePos = resourceClass.indexOf('_');
+        int sepPos = (dashPos > 0 && underscorePos > 0) ? qMin(dashPos, underscorePos) :
+                     (dashPos > 0 ? dashPos : underscorePos);
+        if (sepPos > 0) {
+            iconVariants.append(resourceClass.left(sepPos).toLower());
+        }
+
+        // Remove version numbers (e.g., "chrome-121" -> "chrome")
+        // Simple approach: find -NUMBER at the end and remove it
+        int versionPos = resourceClass.lastIndexOf('-');
+        if (versionPos > 0) {
+            QString afterDash = resourceClass.mid(versionPos + 1);
+            bool isNumber = true;
+            for (int i = 0; i < afterDash.length(); ++i) {
+                if (!afterDash[i].isDigit()) {
+                    isNumber = false;
+                    break;
+                }
+            }
+            if (isNumber) {
+                iconVariants.append(resourceClass.left(versionPos).toLower());
+            }
+        }
+    }
+
+    // Try all icon variants with logging
+    for (const QString &variant : iconVariants) {
+        WKDocker::Logging::logInfo(QStringLiteral("Trying theme icon: %1").arg(variant));
+        QIcon icon = QIcon::fromTheme(variant);
+        if (!icon.isNull()) {
+            setIcon(icon);
+            WKDocker::Logging::logInfo(QStringLiteral("Icon found in theme: %1").arg(variant));
+            return;
+        }
+    }
+
+    // Final fallback: WKDocker app icon
+    WKDocker::Logging::logInfo(QStringLiteral("No theme icon found, using WKDocker fallback icon"));
+    setIcon(QIcon::fromTheme("view-conceal"));
+}
+
+void TrayItem::resetIcon()
+{
+    // Стираем настройку с пользовательской иконкой навсегда
+    m_settings.sCustomIcon = QString();
+    m_configFile->setConfigItem(CUSTOM_ICON_KEY, QString());
+    m_configFile->saveSettingsApp();
+    
+    // Сбрасываем флаг
+    m_customIcon = false;
+    
+    // Пытаемся установить иконку окна или фолбек
+    setWindowIconFromFile(QString(), m_windowIconPath);
 }
 
 void TrayItem::selectCustomIcon(bool value)
@@ -248,6 +346,10 @@ void TrayItem::createContextMenu()
     m_actionSetIcon = new QAction(tr("Set icon..."), m_optionsMenu);
     connect(m_actionSetIcon, SIGNAL(triggered(bool)), this, SLOT(selectCustomIcon(bool)));
     m_optionsMenu->addAction(m_actionSetIcon);
+    m_optionsMenu->addSeparator();
+    QAction *m_actionResetIcon = new QAction(tr("Reset icon"), m_optionsMenu);
+    connect(m_actionResetIcon, SIGNAL(triggered()), this, SLOT(resetIcon()));
+    m_optionsMenu->addAction(m_actionResetIcon);
 
     m_actionSkipTaskbar = new QAction(tr("Skip taskbar"), m_optionsMenu);
     m_actionSkipTaskbar->setCheckable(true);

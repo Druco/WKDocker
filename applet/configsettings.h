@@ -59,6 +59,7 @@ public:
     void getConfigItem(QString key, bool& val, bool dummy);
     void saveSettingsGlobal();
     void saveSettingsApp();
+    QString windowName() const { return m_windowName; }
 
 private:
     QSettings& m_configFile;

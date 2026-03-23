@@ -26,6 +26,20 @@ const SLOTS_FULL = -2;
 const NOT_NORMAL_WINDOW = -3;
 const MULTIPLE_MATCHES = -4;
 
+// Helper: convert window icon to base64 PNG
+function iconToBase64(iconData) {
+    if (!iconData || iconData.length === 0) {
+        console.log("WKDocker: iconToBase64 - iconData is EMPTY!");
+        return "";
+    }
+    console.log("WKDocker: iconToBase64 - iconData length=" + iconData.length);
+    var binary = "";
+    for (var i = 0; i < iconData.length; i++) {
+        binary += String.fromCharCode(iconData[i]);
+    }
+    return btoa(binary);
+}
+
 /* These constants must match the values in the Command enum as
    defined in 'dockerdaemon.h' in the applet source code.
 */
@@ -274,6 +288,18 @@ function dockWindow(selectedWindow, reportErrors)
                      "addNewWindow", currentClientIndex,
                                      clientList[i]["WindowID"].resourceClass,
                                      clientList[i]["WindowID"].caption);
+
+            // Send the window icon to the daemon
+            // Note: KWin scripting API doesn't provide direct access to window icon bytes.
+            // On X11, iconData could work but requires additional native code.
+            // On Wayland, there's no protocol to get window-specific icons (like favicons).
+            // The daemon will try to get icon from theme using resourceClass.
+            callDBus("org.andtru.wkdocker",
+                     "/docker",
+                     "org.andtru.wkdocker.DockerDaemon",
+                     "setWindowIconFromWindow", currentClientIndex,
+                     clientList[i]["WindowID"].resourceClass);
+
             selectedWindow.minimizedChanged.connect(onMinimize);
 
             switch(i) {

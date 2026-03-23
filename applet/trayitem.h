@@ -83,6 +83,8 @@ public:
 
 public slots:
     void setCustomIcon(QString path);
+    void setWindowIconFromFile(QString iconPath, QString resourceClass);
+    void resetIcon();
     void selectCustomIcon(bool value);
     void setSkipTaskbar(bool value);
     void setSkipPager(bool value);
@@ -114,6 +116,7 @@ private:
     void createContextMenu();
 
     bool m_customIcon;
+    QString m_windowIconPath;
 
     DockerDaemon *m_parent;
     int m_slotIndex;

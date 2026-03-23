@@ -57,6 +57,9 @@ public:
     ~DockerDaemon();
 
     Q_SCRIPTABLE virtual void addNewWindow(int slotIndex, QString windowName, QString windowTitle);
+    Q_SCRIPTABLE void setWindowIcon(int slotIndex, QString iconBase64);
+    Q_SCRIPTABLE void setWindowIconFromWindow(int slotIndex, const QString &resourceClass);
+    QString saveWindowIconToFile(const QString &base64Data, int slotIndex, const QString &resourceClass);
     Q_SCRIPTABLE void requestSetup(int slotIndexIn,
                                   int &slotIndexOut,
                                   bool &skipPager,

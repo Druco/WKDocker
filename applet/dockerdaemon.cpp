@@ -42,6 +42,10 @@
 #include <QIcon>
 #include <QDebug>
 #include <new>
+#include <QDir>
+#include <QFile>
+#include <QByteArray>
+#include <QDateTime>
 
 #include "defaultshortcutinvoker.h"
 #include "defaulttrayitemfactory.h"
@@ -154,6 +158,9 @@ void DockerDaemon::addNewWindow(int slotIndex, QString windowName, QString windo
         return;
     }
 
+    // Try to set icon from theme (fallback)
+    currentWindow->item->setWindowIconFromFile(QString(), windowName);
+
     m_dockedWindows[slotIndex] = currentWindow;
     connect(currentWindow->item, SIGNAL(about()), this, SLOT(about()));
     connect(currentWindow->item, SIGNAL(updateConfiguration(int)), this, SLOT(updateConfiguration(int)));
@@ -168,6 +175,108 @@ void DockerDaemon::addNewWindow(int slotIndex, QString windowName, QString windo
     currentWindow->config->setConfigItem(AUTODOCK_KEY, true);
     currentWindow->config->setConfigItem(DOCKED_CAPTION_KEY, windowTitle);
     currentWindow->config->saveSettingsApp();
+}
+
+/*
+ * setWindowIcon
+ * Called from KWin script to set the window icon after the dock is created.
+ * Saves the icon from base64 and sets it on the TrayItem.
+ */
+void DockerDaemon::setWindowIcon(int slotIndex, QString iconBase64)
+{
+    WKDocker::Logging::logInfo(QStringLiteral("setWindowIcon called: slot=%1, base64 length=%2")
+        .arg(slotIndex).arg(iconBase64.length()));
+
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIcon: invalid slot index %1").arg(slotIndex));
+        return;
+    }
+    if (!m_dockedWindows[slotIndex]) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIcon: m_dockedWindows[%1] is NULL").arg(slotIndex));
+        return;
+    }
+    if (!m_dockedWindows[slotIndex]->item) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIcon: item for slot %1 is NULL").arg(slotIndex));
+        return;
+    }
+
+    QString iconPath = saveWindowIconToFile(iconBase64, slotIndex, m_dockedWindows[slotIndex]->config->windowName());
+    WKDocker::Logging::logInfo(QStringLiteral("setWindowIcon: iconPath returned='%1'").arg(iconPath));
+    m_dockedWindows[slotIndex]->item->setWindowIconFromFile(iconPath, m_dockedWindows[slotIndex]->config->windowName());
+}
+
+/*
+ * setWindowIconFromWindow
+ * Called from KWin script to set the window icon.
+ * On X11: tries to get icon via KWindowInfo
+ * On Wayland: falls back to theme icon using resourceClass
+ */
+void DockerDaemon::setWindowIconFromWindow(int slotIndex, const QString &resourceClass)
+{
+    WKDocker::Logging::logInfo(QStringLiteral("setWindowIconFromWindow called: slot=%1, resourceClass=%2")
+        .arg(slotIndex).arg(resourceClass));
+
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIconFromWindow: invalid slot index %1").arg(slotIndex));
+        return;
+    }
+    if (!m_dockedWindows[slotIndex]) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIconFromWindow: m_dockedWindows[%1] is NULL").arg(slotIndex));
+        return;
+    }
+    if (!m_dockedWindows[slotIndex]->item) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIconFromWindow: item for slot %1 is NULL").arg(slotIndex));
+        return;
+    }
+
+    // On Wayland, we cannot get window-specific icons (like favicons) from clients.
+    // The protocol doesn't support it. We'll fall back to theme icon which is the
+    // application icon. This is the best we can do on Wayland.
+    // On X11, KWindowInfo could potentially get the window icon, but the KWin
+    // scripting API doesn't expose the window ID needed for that.
+    // The fallback to theme icon (via setWindowIconFromFile with empty iconPath)
+    // will try to find an icon matching the resourceClass.
+
+    m_dockedWindows[slotIndex]->item->setWindowIconFromFile(QString(), resourceClass);
+}
+
+/*
+ * saveWindowIconToFile
+ * Saves base64-encoded window icon to a temporary file and returns the path.
+ * If base64 is empty or saving fails, returns empty string.
+ */
+QString DockerDaemon::saveWindowIconToFile(const QString &base64Data, int slotIndex, const QString &resourceClass)
+{
+    if (base64Data.isEmpty()) {
+        WKDocker::Logging::logWarn(QStringLiteral("saveWindowIconToFile: base64 data is EMPTY for slot=%1, resourceClass=%2")
+            .arg(slotIndex).arg(resourceClass));
+        return QString();
+    }
+
+    WKDocker::Logging::logInfo(QStringLiteral("saveWindowIconToFile: slot=%1, resourceClass=%2, base64 length=%3")
+        .arg(slotIndex).arg(resourceClass).arg(base64Data.length()));
+
+    QString tempDir = QDir::tempPath() + "/wkdocker/icons";
+    if (!QDir().mkpath(tempDir)) {
+        WKDocker::Logging::logWarn(QStringLiteral("saveWindowIconToFile: failed to create temp dir"));
+        return QString();
+    }
+
+    QString fileName = tempDir + QString("/icon_%1_%2.png").arg(slotIndex).arg(QDateTime::currentMSecsSinceEpoch());
+
+    QByteArray imageData = QByteArray::fromBase64(base64Data.toLatin1());
+    WKDocker::Logging::logInfo(QStringLiteral("saveWindowIconToFile: decoded data size=%1 bytes").arg(imageData.size()));
+
+    QFile file(fileName);
+    if (!file.open(QIODevice::WriteOnly)) {
+        WKDocker::Logging::logWarn(QStringLiteral("saveWindowIconToFile: failed to open file for writing: %1").arg(fileName));
+        return QString();
+    }
+    file.write(imageData);
+    file.close();
+    WKDocker::Logging::logInfo(QStringLiteral("saveWindowIconToFile: successfully saved to %1").arg(fileName));
+
+    return fileName;
 }
 
 // Handle an updateConfiguration call from the kwin script
