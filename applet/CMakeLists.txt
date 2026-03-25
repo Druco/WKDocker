@@ -21,19 +21,26 @@ include(GNUInstallDirs)
 INCLUDE_DIRECTORIES(${Qt${QT_VERSION_MAJOR}Widgets_INCLUDE_DIRS})
 
 # Build core library so tests can link against the same implementation
+# Use STATIC library with -fPIC for linking into KCModule
 add_library(WKDockerCore STATIC
   dockerdaemon.cpp
   constants.cpp
   trayitem.cpp
   configsettings.cpp
   logging.cpp
+  appsettingsmanager.cpp
 )
+set_target_properties(WKDockerCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(WKDockerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(WKDockerCore
   Qt${QT_VERSION_MAJOR}::Core
   Qt${QT_VERSION_MAJOR}::Widgets
   Qt${QT_VERSION_MAJOR}::DBus
 )
+
+# Build KCModule for KDE System Settings integration
+# KCModule uses K_PLUGIN_FACTORY_WITH_JSON which handles its own MOC, disable AUTOMOC for it
+add_subdirectory(kcm)
 
 add_executable(WKDockerApp main.cpp)
 target_link_libraries(WKDockerApp WKDockerCore)

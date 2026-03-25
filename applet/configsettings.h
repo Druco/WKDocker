@@ -33,8 +33,13 @@
 #define AUTODOCK_KEY              "AutoDockOnLaunch"
 #define DOCKED_CAPTION_KEY        "DockedCaption"
 
+#define LOGGING_ENABLED_KEY       "LoggingEnabled"
+#define PICK_SHORTCUT_KEY         "PickShortcut"
+
 #define DEFAULT_CustomIcon          QString()
 #define DEFAULT_DockedCaption       QString()
+#define DEFAULT_LoggingEnabled      true
+#define DEFAULT_PickShortcut        "Meta+Shift+P"
 #define DEFAULT_BalloonTimeout      4000       // 4 seconds
 #define DEFAULT_SkipTaskbar         false
 #define DEFAULT_SkipPager           false
@@ -60,6 +65,17 @@ public:
     void saveSettingsGlobal();
     void saveSettingsApp();
     QString windowName() const { return m_windowName; }
+
+    // Global settings (static methods)
+    static bool isLoggingEnabled();
+    static void setGlobalLoggingEnabled(bool enabled);
+    static QString getPickShortcut();
+    static void setPickShortcut(const QString &shortcut);
+
+    // Returns the global QSettings instance (singleton)
+    // Uses centralized storage to avoid multiple QSettings instances
+    // pointing to different config files
+    static QSettings& globalSettings();
 
 private:
     QSettings& m_configFile;

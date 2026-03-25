@@ -94,6 +94,11 @@ sudo cmake --install .
 Enable the KWin script in System Settings → Window Management → KWin
 Scripts for runtime integration with KWin.
 
+Note: After changing the pick shortcut in System Settings → WKDocker,
+the KWin script must be reloaded for the new shortcut to take effect.
+To reload: open the KWin Scripts dialog, disable and re-enable
+WKDocker, or restart the KWin compositor (Alt+Shift+Esc).
+
 Tests
 -----
 C++ unit tests use QtTest and are located under `applet/tests/`. The

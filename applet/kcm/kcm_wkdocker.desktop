@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=KCModule
+Icon=view-conceal
+X-KDE-Library=kcm_wkdocker
+X-KDE-ParentApp=org.andtru.wkdocker
+Name=WKDocker
+Name[ru]=WKDocker
+Comment=Docker windows into system tray
+Comment[ru]=Пристыковывает окна в системный трей
+Categories=Qt;KDE;System;

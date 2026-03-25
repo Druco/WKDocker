@@ -8,6 +8,8 @@ namespace WKDocker {
 namespace Logging {
     void logInfo(const QString &msg);
     void logWarn(const QString &msg);
+    void setLoggingEnabled(bool enabled);
+    bool isLoggingEnabled();
 }
 }
 

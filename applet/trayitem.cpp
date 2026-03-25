@@ -438,7 +438,6 @@ void TrayItem::createContextMenu()
     m_actionSaveSettingsGlobal = new QAction(tr("Global (all new)"), m_defaultsMenu);
     connect(m_actionSaveSettingsGlobal, SIGNAL(triggered()), this, SLOT(saveSettingsGlobal()));
     m_defaultsMenu->addAction(m_actionSaveSettingsGlobal);
-    connect(m_actionSaveSettingsApp, SIGNAL(triggered()), this, SLOT(saveSettingsApp()));
 
     m_optionsMenu->addMenu(m_defaultsMenu);
 

@@ -24,7 +24,6 @@ const NUM_SLOTS = 10;
 const ALREADY_DOCKED = -1;
 const SLOTS_FULL = -2;
 const NOT_NORMAL_WINDOW = -3;
-const MULTIPLE_MATCHES = -4;
 
 // Helper: convert window icon to base64 PNG
 function iconToBase64(iconData) {
@@ -106,7 +105,10 @@ function processCommand(slotIndex, command)
    }
 }
 
-/* Rescan all existing windows and attempt to auto-dock any that match saved configuration */
+/* Rescan all existing windows and attempt to auto-dock any that match saved configuration.
+   Note: maybeAutoDock already has idempotence guard (checks clientList before docking),
+   so this is safe to call even when windows were previously docked in a prior session.
+*/
 function rescanWindows()
 {
     for (var i = workspace.stackingOrder.length - 1; i >= 0; --i) {
@@ -486,6 +488,9 @@ function undockAll()
 */
 function closeWindow(slotIndex)
 {
+    if (!clientValid[slotIndex]) {
+        return;
+    }
     clientList[slotIndex]["WindowID"].closeWindow();
 }
 

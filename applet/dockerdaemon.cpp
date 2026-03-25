@@ -50,6 +50,7 @@
 #include "defaultshortcutinvoker.h"
 #include "defaulttrayitemfactory.h"
 #include "logging.h"
+#include "configsettings.h"
 
 /* Constructor */
 DockerDaemon::DockerDaemon(QWidget *parent,
@@ -71,8 +72,12 @@ DockerDaemon::DockerDaemon(QWidget *parent,
         return;
     }
     for (int i=0; i<NUM_SLOTS; i++) {
-        m_dockedWindows[i] = NULL;
+        m_dockedWindows[i] = nullptr;
     }
+
+    // Cleanup old temporary icon files from previous runs
+    cleanupOldTempIcons();
+
     m_configFileName = m_configFile.fileName();
     m_configFileFormat = m_configFile.format();
 
@@ -119,6 +124,29 @@ DockerDaemon::~DockerDaemon()
             delete m_dockedWindows[i]->item;
             delete m_dockedWindows[i];
             m_dockedWindows[i] = nullptr;
+        }
+    }
+}
+
+/*
+ * cleanupOldTempIcons
+ * Remove temporary icon files older than 7 days to prevent disk bloat.
+ */
+void DockerDaemon::cleanupOldTempIcons()
+{
+    QString tempDirPath = QDir::tempPath() + "/wkdocker/icons";
+    QDir tempDir(tempDirPath);
+
+    if (!tempDir.exists()) {
+        return;
+    }
+
+    QDateTime sevenDaysAgo = QDateTime::currentDateTime().addDays(-7);
+    QFileInfoList entries = tempDir.entryInfoList(QDir::Files);
+
+    for (const QFileInfo &entry : entries) {
+        if (entry.lastModified() < sevenDaysAgo) {
+            QFile::remove(entry.absoluteFilePath());
         }
     }
 }
@@ -332,7 +360,7 @@ void DockerDaemon::requestSetup(int slotIndexIn,
 void DockerDaemon::requestGlobalSettings(QString &pickShortcut)
 {
     // Return globally stored pick shortcut if available. Default to Meta+Shift+P
-    QString val = m_configFile.value("Global/PickShortcut", "Meta+Shift+P").toString();
+    QString val = ConfigSettings::getPickShortcut();
     pickShortcut = val;
 }
 
@@ -413,9 +441,14 @@ void DockerDaemon::onManualMinimizeChange(int slotIndex, bool minimized)
  */
 void DockerDaemon::onClientClosed(int slotIndex)
 {
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
+        qWarning() << "onClientClosed: invalid slot index" << slotIndex;
+        return;
+    }
+
     DockedWindow *currentWindow = m_dockedWindows[slotIndex];
 
-    if (currentWindow == NULL)
+    if (currentWindow == nullptr)
         return;
     // Remove any pending commands referring to this slot
     QQueue<CommandStruct> filtered;
@@ -429,7 +462,7 @@ void DockerDaemon::onClientClosed(int slotIndex)
     delete currentWindow->config;
     delete currentWindow->item;
     delete currentWindow;
-    m_dockedWindows[slotIndex] = NULL;
+    m_dockedWindows[slotIndex] = nullptr;
 }
 
 /*
@@ -467,7 +500,7 @@ void DockerDaemon::toggleHideShow(int slotIndex)
 void DockerDaemon::doUndock(int slotIndex)
 {
     DockedWindow *currentWindow = m_dockedWindows[slotIndex];
-    if (currentWindow != NULL) {
+    if (currentWindow != nullptr) {
         m_commandQueue.enqueue( {slotIndex, UndockWindow});
         invokeShortcut();
 
@@ -478,14 +511,14 @@ void DockerDaemon::doUndock(int slotIndex)
         delete currentWindow->config;
         delete currentWindow->item;
         delete currentWindow;
-        m_dockedWindows[slotIndex] = NULL;
+        m_dockedWindows[slotIndex] = nullptr;
     }
 }
 
 void DockerDaemon::doUndockAll()
 {
     for (int i = 0; i < NUM_SLOTS; ++i) {
-        if (m_dockedWindows[i] != NULL) {
+        if (m_dockedWindows[i] != nullptr) {
             doUndock(i);
         }
     }
@@ -498,6 +531,10 @@ void DockerDaemon::doUndockAll()
  */
 void DockerDaemon::closeWindow(int slotIndex)
 {
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
+        qWarning() << "closeWindow: invalid slot index" << slotIndex;
+        return;
+    }
     m_commandQueue.enqueue({slotIndex, CloseWindow});
     invokeShortcut();
 }
@@ -554,5 +591,34 @@ void DockerDaemon::tryInvokeShortcutRetry()
         m_shortcutRetryTimer->stop();
         m_shortcutRetryCount = 0;
         qWarning() << "DockerDaemon::invokeShortcut: giving up after retries";
+    }
+}
+
+/*
+ * settingsChanged
+ * Called from KCModule via D-Bus when user changes settings in System Settings.
+ * This allows real-time updates without restarting the daemon.
+ */
+void DockerDaemon::settingsChanged(bool loggingEnabled, const QString &pickShortcut)
+{
+    // Only update logging state if actually changed
+    bool currentLoggingEnabled = WKDocker::Logging::isLoggingEnabled();
+    if (loggingEnabled != currentLoggingEnabled) {
+        WKDocker::Logging::setLoggingEnabled(loggingEnabled);
+        WKDocker::Logging::logInfo(QStringLiteral("Logging enabled changed to: %1").arg(loggingEnabled));
+    }
+
+    // Update pick shortcut only if changed
+    QString currentShortcut = ConfigSettings::getPickShortcut();
+    if (!pickShortcut.isEmpty() && pickShortcut != currentShortcut) {
+        ConfigSettings::setPickShortcut(pickShortcut);
+        WKDocker::Logging::logInfo(QStringLiteral("Pick shortcut updated to: %1").arg(pickShortcut));
+    }
+
+    // Broadcast to all TrayItems that global settings changed
+    for (int i = 0; i < NUM_SLOTS; ++i) {
+        if (m_dockedWindows[i] != nullptr) {
+            updateConfiguration(i);
+        }
     }
 }

@@ -21,6 +21,7 @@
 #define CONSTANTS_H
 
 #include <QObject>
+#include <QStringList>
 
 /* These four constants must match those defined in the
    'main.js' file in the kwin script
@@ -29,7 +30,6 @@
 #define ALREADY_DOCKED -1
 #define SLOTS_FULL -2
 #define NOT_NORMAL_WINDOW -3
-#define MULTIPLE_MATCHES -4
 
 class Constants : public QObject
 {
@@ -43,6 +43,9 @@ public:
 
     static const QString APP_VERSION;
     static const QString ABOUT_MESSAGE;
+
+    // System groups in QSettings that are not user application data
+    static const QStringList SYSTEM_GROUPS;
 
     explicit Constants(QObject *parent = nullptr);
 

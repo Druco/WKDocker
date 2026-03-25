@@ -18,6 +18,31 @@
  */
 
 #include "configsettings.h"
+#include <QCoreApplication>
+
+// Uses static lambda for thread-safe lazy init before first QSettings creation.
+// Equivalent to static function but guarantees inline execution order.
+static void ensureSettingsInitialized()
+{
+    // QSettings determines config file path from org/app names.
+    // We must set them BEFORE the first QSettings instance is created
+    // to ensure all static QSettings instances point to the same file.
+    static bool initialized = []() {
+        if (QCoreApplication::organizationName().isEmpty()) {
+            QCoreApplication::setOrganizationName(Constants::ORG_NAME);
+            QCoreApplication::setApplicationName(Constants::APP_NAME);
+        }
+        return true;
+    }();
+    Q_UNUSED(initialized);
+}
+
+QSettings& ConfigSettings::globalSettings()
+{
+    ensureSettingsInitialized();
+    static QSettings settings;
+    return settings;
+}
 
 ConfigSettings::ConfigSettings(QSettings& configFile, QString windowName) :
     m_configFile(configFile)
@@ -142,4 +167,42 @@ void ConfigSettings::saveSettingsApp()
     m_configFile.endGroup();
     // Ensure changes are flushed to disk so other processes/tests can see them immediately
     m_configFile.sync();
+}
+
+bool ConfigSettings::isLoggingEnabled()
+{
+    QSettings &s = globalSettings();
+    s.beginGroup("_GLOBAL_DEFAULTS");
+    bool enabled = s.value(LOGGING_ENABLED_KEY, DEFAULT_LoggingEnabled).toBool();
+    s.endGroup();
+    return enabled;
+}
+
+void ConfigSettings::setGlobalLoggingEnabled(bool enabled)
+{
+    QSettings &s = globalSettings();
+    s.beginGroup("_GLOBAL_DEFAULTS");
+    s.setValue(LOGGING_ENABLED_KEY, enabled);
+    s.endGroup();
+    s.sync();
+}
+
+QString ConfigSettings::getPickShortcut()
+{
+    QSettings &s = globalSettings();
+    s.beginGroup("_GLOBAL_DEFAULTS");
+    QString shortcut = s.value(PICK_SHORTCUT_KEY, DEFAULT_PickShortcut).toString();
+    s.endGroup();
+    return shortcut;
+}
+
+void ConfigSettings::setPickShortcut(const QString &shortcut)
+{
+    QSettings &s = globalSettings();
+    // Validate: never save empty string, use default instead
+    QString validShortcut = shortcut.isEmpty() ? DEFAULT_PickShortcut : shortcut;
+    s.beginGroup("_GLOBAL_DEFAULTS");
+    s.setValue(PICK_SHORTCUT_KEY, validShortcut);
+    s.endGroup();
+    s.sync();
 }

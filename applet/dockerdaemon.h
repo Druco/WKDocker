@@ -77,6 +77,7 @@ public:
     Q_SCRIPTABLE void onClientClosed(int slotIndex);
     Q_SCRIPTABLE void onCaptionChanged(int slotIndex, QString newTitle);
     Q_SCRIPTABLE void requestCommand(int &slotIndex, int &command);
+    Q_SCRIPTABLE void settingsChanged(bool loggingEnabled, const QString &pickShortcut);
 
 
 public slots:
@@ -107,6 +108,7 @@ private slots:
 private:
     QTimer *m_shortcutRetryTimer{nullptr};
     int m_shortcutRetryCount{0};
+    void cleanupOldTempIcons();
     static constexpr int MAX_SHORTCUT_RETRIES = 5;
     static constexpr int SHORTCUT_RETRY_INTERVAL_MS = 1000; // 1s
 
