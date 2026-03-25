@@ -3,15 +3,20 @@
     "KPlugin": {
         "Authors": [
             {
+                "Email": "erfea.tux@gmail.com",
+                "Name": "Eduard Litovskikh (fork maintainer)"
+            },
+            {
                 "Email": "bcom@andtru.org",
-                "Name": "Bruce Anderson"
+                "Name": "Bruce Anderson (original author)"
             }
         ],
-        "Description": "Allows windows to be docked to the systemtray",
+        "Description": "Allows windows to be docked to the systemtray (fork of WKDocker by Druco)",
         "Icon": "window-minimize",
         "Id": "WKDocker",
-        "License": "GPL",
-        "Name": "WKDocker"
+        "License": "GPL-2.0-or-later",
+        "Name": "WKDocker",
+        "Website": "https://github.com/erfea/WKDocker"
     },
     "X-KDE-ConfigModule": "kwin/effects/configs/kcm_wkdocker",
     "X-KWin-Border-Activate": "false",
