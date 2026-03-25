@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2025 Bruce Anderson <bcom@andtru.org>
+ *  Copyright (C) 2026 Eduard Litovskikh <erfea.tux@gmail.com>
  *
  * This is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,6 +26,20 @@ const ALREADY_DOCKED = -1;
 const SLOTS_FULL = -2;
 const NOT_NORMAL_WINDOW = -3;
 
+// Helper: convert window icon to base64 PNG
+function iconToBase64(iconData) {
+    if (!iconData || iconData.length === 0) {
+        console.log("WKDocker: iconToBase64 - iconData is EMPTY!");
+        return "";
+    }
+    console.log("WKDocker: iconToBase64 - iconData length=" + iconData.length);
+    var binary = "";
+    for (var i = 0; i < iconData.length; i++) {
+        binary += String.fromCharCode(iconData[i]);
+    }
+    return btoa(binary);
+}
+
 /* These constants must match the values in the Command enum as
    defined in 'dockerdaemon.h' in the applet source code.
 */
@@ -33,6 +48,7 @@ const UNDOCK_WINDOW       = 4002;
 const UNDOCK_ALL          = 4003;
 const CLOSE_WINDOW        = 4004;
 const SETUP_AVAILABLE     = 4005;
+const RESCAN_WINDOWS      = 4006;
 
 var clientList = [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}];
 var clientValid = [false, false, false, false, false, false, false, false, false, false];
@@ -83,8 +99,22 @@ function processCommand(slotIndex, command)
         break;
     case SETUP_AVAILABLE:
         getAvailableSetup(slotIndex);
-        break
+        break;
+    case RESCAN_WINDOWS:
+        rescanWindows();
+        break;
    }
+}
+
+/* Rescan all existing windows and attempt to auto-dock any that match saved configuration.
+   Note: maybeAutoDock already has idempotence guard (checks clientList before docking),
+   so this is safe to call even when windows were previously docked in a prior session.
+*/
+function rescanWindows()
+{
+    for (var i = workspace.stackingOrder.length - 1; i >= 0; --i) {
+        maybeAutoDock(workspace.stackingOrder[i]);
+    }
 }
     
 /* Called (eventually) after the user clicks on the icon in the
@@ -95,7 +125,6 @@ function processCommand(slotIndex, command)
 function toggleWindowState(slotIndex)
 {
     var currentDesktop = workspace.currentDesktop;
-    var topNormalWindow = 0;
 
     if (slotIndex < 0 || !clientValid[slotIndex]) {
         return;
@@ -103,15 +132,10 @@ function toggleWindowState(slotIndex)
 
     var activeClient = clientList[slotIndex]["WindowID"];
 
-    // If window is on top, on the current desktop, and not minimized then minimize it
-    for (var i = workspace.stackingOrder.length - 1; i >= 0; --i) {
-        if (workspace.stackingOrder[i].normalWindow) {
-            topNormalWindow = workspace.stackingOrder[i];
-            break;
-        }
-    }
-
-    if (activeClient == topNormalWindow &&
+    // If the tracked window is the currently active/focused window, on the
+    // current desktop (or onAllDesktops) and not minimized, then minimize it.
+    // This is more reliable than relying on workspace.stackingOrder.
+    if (workspace.activeWindow == activeClient &&
         (activeClient.onAllDesktops || activeClient.desktops[0] == currentDesktop) &&
         activeClient.minimized == false) {
         activeClient.minimized = true;
@@ -173,32 +197,33 @@ function getAvailableSetup(slotIndex)
              "requestSetup",
              slotIndex,
              function(a,b,c,d,e,f) {var ws = clientList[a];
-                                      if (ws["Initialized"] == false) {
-                                          ws["SkipPager"] = b;
-                                          ws["SkipTaskBar"] = c;
-                                          ws["IcdconifyIfMinimized"] = d;
-                                          ws["LockToDesktop"] = e;
-                                          ws["Sticky"] = f;
-                                          ws["Initialized"] = true;
-                                          clientList[a]["WindowID"].minimized = true;
-                                      } else {
-                                          // Store to local setup vars
-                                          ws["SkipPager"] = b;
-                                          ws["SkipTaskBar"] = c;
-                                          ws["IconifyIfMinimized"] = d;
-                                          ws["LockToDesktop"] = e;
-                                          ws["Sticky"] = f;
+                                       // First-time initialization stores defaults and iconifies
+                                       if (ws["Initialized"] == false) {
+                                           ws["SkipPager"] = b;
+                                           ws["SkipTaskBar"] = c;
+                                           ws["IconifyIfMinimized"] = d;
+                                           ws["LockToDesktop"] = e;
+                                           ws["Sticky"] = f;
+                                           ws["Initialized"] = true;
+                                           if (ws["WindowID"]) ws["WindowID"].minimized = true;
+                                       } else {
+                                           // Store to local setup vars
+                                           ws["SkipPager"] = b;
+                                           ws["SkipTaskBar"] = c;
+                                           ws["IconifyIfMinimized"] = d;
+                                           ws["LockToDesktop"] = e;
+                                           ws["Sticky"] = f;
 
-                                          // Activate those that should be done immediately
-                                          // but only if not minimized
-                                          if (!ws["WindowID"].minimized) {
-                                              ws["WindowID"].skipSwitcher = b;
-                                              ws["WindowID"].skipTaskbar = c;
-                                          }
-                                          ws["WindowID"].onAllDesktops = f;
-                                      }
+                                           // Activate those that should be done immediately
+                                           // but only if not minimized
+                                           if (ws["WindowID"] && !ws["WindowID"].minimized) {
+                                               ws["WindowID"].skipSwitcher = b;
+                                               ws["WindowID"].skipTaskbar = c;
+                                           }
+                                           if (ws["WindowID"]) ws["WindowID"].onAllDesktops = f;
+                                       }
                           }
-             )
+              )
 }
              
 /* This is the only function directly tied to a hotkey that will actually
@@ -209,6 +234,12 @@ function getAvailableSetup(slotIndex)
 function pickWindow()
 {
     var selectedWindow = workspace.activeWindow;
+
+    if (!selectedWindow)
+        return;
+
+    // Debug: log when pickWindow is invoked (helps troubleshoot shortcut issues)
+    try { console.log("WKDocker: pickWindow invoked"); } catch (e) {}
 
     // Check to make sure the window hasn't already been docked
     for (var i = 0; i < NUM_SLOTS; ++i) {
@@ -229,7 +260,22 @@ function pickWindow()
         return;
     }
         
-    // put the selected window into  the first empty slot 
+    // put the selected window into the first empty slot
+    for (var i = 0; i < NUM_SLOTS; ++i) {
+        if (clientValid[i] == false) {
+            dockWindow(selectedWindow, true);
+            return;
+        }
+    }
+    // There wasn't an empty slot so notify the companion app
+    callDBus("org.andtru.wkdocker", 
+             "/docker", 
+             "org.andtru.wkdocker.DockerDaemon", 
+             "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass, selectedWindow.caption || "");
+}
+
+function dockWindow(selectedWindow, reportErrors)
+{
     for (var i = 0; i < NUM_SLOTS; ++i) {
         if (clientValid[i] == false) {
             currentClientIndex = i;
@@ -239,12 +285,24 @@ function pickWindow()
 
             clientValid[i] = true;
 
-            callDBus("org.andtru.wkdocker", 
-                     "/docker", 
-                     "org.andtru.wkdocker.DockerDaemon", 
+            callDBus("org.andtru.wkdocker",
+                     "/docker",
+                     "org.andtru.wkdocker.DockerDaemon",
                      "addNewWindow", currentClientIndex,
                                      clientList[i]["WindowID"].resourceClass,
                                      clientList[i]["WindowID"].caption);
+
+            // Send the window icon to the daemon
+            // Note: KWin scripting API doesn't provide direct access to window icon bytes.
+            // On X11, iconData could work but requires additional native code.
+            // On Wayland, there's no protocol to get window-specific icons (like favicons).
+            // The daemon will try to get icon from theme using resourceClass.
+            callDBus("org.andtru.wkdocker",
+                     "/docker",
+                     "org.andtru.wkdocker.DockerDaemon",
+                     "setWindowIconFromWindow", currentClientIndex,
+                     clientList[i]["WindowID"].resourceClass);
+
             selectedWindow.minimizedChanged.connect(onMinimize);
 
             switch(i) {
@@ -292,11 +350,43 @@ function pickWindow()
             return;
         }
     }
-    // There wasn't an empty slot so notify the companion app
-    callDBus("org.andtru.wkdocker", 
-             "/docker", 
-             "org.andtru.wkdocker.DockerDaemon", 
-             "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass);
+    if (reportErrors)
+        callDBus("org.andtru.wkdocker",
+                 "/docker",
+                 "org.andtru.wkdocker.DockerDaemon",
+                 "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass, selectedWindow.caption || "");
+}
+
+function maybeAutoDock(win)
+{
+    if (!win) return;
+    if (!win.normalWindow) return;
+    if (!win.managed) return;
+    if (win.deleted) return;
+    // transient/ splash filtering if available
+    if (win.transient) return;
+
+    // Idempotence guard: skip if already docked
+    for (var i = 0; i < NUM_SLOTS; ++i) {
+        if (clientValid[i] && clientList[i]["WindowID"] === win) {
+            return;
+        }
+    }
+
+    var appKey = win.resourceClass;
+    var winCaption = win.caption || "";
+    
+    callDBus("org.andtru.wkdocker",
+             "/docker",
+             "org.andtru.wkdocker.DockerDaemon",
+             "shouldAutoDock", appKey, winCaption,
+             function(enabled) {
+                 if (enabled) {
+                     // don't report errors when auto-docking
+                     dockWindow(win, false);
+                 }
+             }
+            );
 }
 
 /* Callback initiated when a user manually minimizes a window from the
@@ -307,8 +397,8 @@ function onMinimize()
 {
     //Find if one of our windows has changed
     for (var i=0; i<NUM_SLOTS; ++i) {
-        testWindow = clientList[i]["WindowID"];
-        if (clientValid[i] && testWindow.minimized != clientList[i]["Minimized"]) {
+        var testWindow = clientList[i]["WindowID"];
+        if (clientValid[i] && testWindow && testWindow.minimized != clientList[i]["Minimized"]) {
             clientList[i]["Minimized"] = testWindow.minimized;
             if (testWindow.minimized == true) {
                 testWindow.skipTaskbar = true;
@@ -349,7 +439,7 @@ function onClose(slotIndex)
              "/docker",
              "org.andtru.wkdocker.DockerDaemon",
              "onClientClosed",
-             currentClientIndex);
+             slotIndex);
 }
 
 /* Callbacks initiated when the caption (title in the title
@@ -379,7 +469,7 @@ function onCaptionChanged(slotIndex)
              "org.andtru.wkdocker.DockerDaemon",
              "onCaptionChanged",
              slotIndex,
-             clientList[slotIndex]["WindowID"].caption
+             (clientList[slotIndex] && clientList[slotIndex]["WindowID"] ? clientList[slotIndex]["WindowID"].caption : "")
             );
 }
 
@@ -399,8 +489,29 @@ function undockAll()
 */
 function closeWindow(slotIndex)
 {
+    if (!clientValid[slotIndex]) {
+        return;
+    }
     clientList[slotIndex]["WindowID"].closeWindow();
 }
 
+// Request global pick shortcut from the daemon and register it. Fallback to Meta+Shift+P.
+// Register default shortcuts immediately so synchronous environments (tests)
+// see the shortcuts. These may be re-registered by the daemon-provided value.
+// Default registrations for synchronous test environment
 registerShortcut("dockerPickWindow", "dockerPickWindow", "Meta+Shift+P", pickWindow);
-registerShortcut("dockerCommandAvailable", "dockerCommandAvailable", "", dockerCommandAvailable)
+registerShortcut("dockerPickWindowAlt", "dockerPickWindowAlt", "Ctrl+Alt+P", pickWindow);
+registerShortcut("dockerCommandAvailable", "dockerCommandAvailable", "", dockerCommandAvailable);
+
+// No runtime DBus query here: the pick shortcut defaults are registered above.
+// The tray applet provides a GUI action that persists a shortcut via DBus.
+
+// Subscribe to windowAdded for auto-dock
+try {
+    workspace.windowAdded.connect(function(win) { maybeAutoDock(win); });
+} catch (e) {}
+
+// One-time scan of existing windows on bootstrap
+try {
+    rescanWindows();
+} catch (e) {}

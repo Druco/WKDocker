@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2025 Bruce Anderson <bcom@andtru.org>
+ *  Copyright (C) 2026 Eduard Litovskikh <erfea.tux@gmail.com>
  *
  * This is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -21,6 +22,7 @@
 #define CONSTANTS_H
 
 #include <QObject>
+#include <QStringList>
 
 /* These four constants must match those defined in the
    'main.js' file in the kwin script
@@ -42,6 +44,9 @@ public:
 
     static const QString APP_VERSION;
     static const QString ABOUT_MESSAGE;
+
+    // System groups in QSettings that are not user application data
+    static const QStringList SYSTEM_GROUPS;
 
     explicit Constants(QObject *parent = nullptr);
 

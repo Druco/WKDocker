@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Qt and DBus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev qt6-base-dev-tools qt6-dbus-dev dbus-user-session
+
+      - name: Configure CMake
+        run: cmake -S applet -B applet/build -DBUILD_TESTING=ON
+
+      - name: Build artifacts
+        run: cmake --build applet/build --parallel
+
+      - name: Run C++ tests
+        run: |
+          dbus-run-session -- ctest --test-dir applet/build --output-on-failure -V
+
+      - name: Run JS tests
+        run: node --test kwin_script/tests/*.test.js
+
+      - name: Build KWin script package
+        run: make -C kwin_script

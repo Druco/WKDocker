@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2025 Bruce Anderson <bcom@andtru.org>
+ *  Copyright (C) 2026 Eduard Litovskikh <erfea.tux@gmail.com>
  *
  * This is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -31,6 +32,7 @@
 #include <QString>
 #include <QSystemTrayIcon>
 #include <QSettings>
+#include <QTimer>
 
 class DockerDaemon;
 
@@ -75,13 +77,15 @@ class TrayItem : public QSystemTrayIcon
     Q_OBJECT
 
 public:
-    TrayItem(int slotNumber, QString windowName, QString windowTitle, ConfigSettings *configFile);
+    TrayItem(int slotNumber, QString windowName, QString windowTitle, ConfigSettings *configFile, bool createGui = true);
     ~TrayItem();
 
     void changeWindowTitle(QString newTitle);
 
 public slots:
     void setCustomIcon(QString path);
+    void setWindowIconFromFile(QString iconPath, QString resourceClass);
+    void resetIcon();
     void selectCustomIcon(bool value);
     void setSkipTaskbar(bool value);
     void setSkipPager(bool value);
@@ -113,6 +117,7 @@ private:
     void createContextMenu();
 
     bool m_customIcon;
+    QString m_windowIconPath;
 
     DockerDaemon *m_parent;
     int m_slotIndex;
@@ -123,20 +128,24 @@ private:
     QString m_dockedAppName;
     QString m_windowTitle;
 
-    QMenu *m_contextMenu;
-    QMenu *m_optionsMenu;
-    QAction *m_actionSetIcon;
-    QAction *m_actionSkipTaskbar;
-    QAction *m_actionSkipPager;
-    QAction *m_actionSticky;
-    QAction *m_actionIconifyMinimized;
-    QAction *m_actionLockToDesktop;
-    QAction *m_actionBalloonOnTitleChange;
-    QAction *m_actionToggle;
-    QMenu *m_defaultsMenu;
-    QAction *m_actionSaveSettingsApp;
-    QAction *m_actionSaveSettingsGlobal;
+    QMenu *m_contextMenu = nullptr;
+    QMenu *m_optionsMenu = nullptr;
+    QAction *m_actionSetIcon = nullptr;
+    QAction *m_actionSkipTaskbar = nullptr;
+    QAction *m_actionSkipPager = nullptr;
+    QAction *m_actionSticky = nullptr;
+    QAction *m_actionIconifyMinimized = nullptr;
+    QAction *m_actionLockToDesktop = nullptr;
+    QAction *m_actionBalloonOnTitleChange = nullptr;
+    QAction *m_actionToggle = nullptr;
+    QAction *m_actionSetPickShortcut = nullptr;
+    QMenu *m_defaultsMenu = nullptr;
+    QAction *m_actionSaveSettingsApp = nullptr;
+    QAction *m_actionSaveSettingsGlobal = nullptr;
+    QTimer *m_showRetryTimer = nullptr;
+    int m_showRetryCount = 0;
+    static constexpr int MAX_TRAY_SHOW_RETRIES = 5;
+    static constexpr int TRAY_SHOW_RETRY_INTERVAL_MS = 1000; // 1s
 };
 
 #endif	/* TRAYITEM_H */
-

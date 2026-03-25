@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2025 Bruce Anderson <bcom@andtru.org>
+ *  Copyright (C) 2026 Eduard Litovskikh <erfea.tux@gmail.com>
  *
  * This is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,6 +25,9 @@
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+
+    // Ensure application-level icon is set so desktop environments can pick it up
+    app.setWindowIcon(QIcon::fromTheme("view-conceal"));
 
     app.setOrganizationName(Constants::ORG_NAME);
     app.setOrganizationDomain(Constants::DOM_NAME);

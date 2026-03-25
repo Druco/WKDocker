@@ -16,31 +16,62 @@ find_package(ECM REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 include(KDEInstallDirs)
 
+include(GNUInstallDirs)
+
 INCLUDE_DIRECTORIES(${Qt${QT_VERSION_MAJOR}Widgets_INCLUDE_DIRS})
 
-add_executable(WKDockerApp
-  main.cpp
-  dockerdaemon.h
+# Build core library so tests can link against the same implementation
+# Use STATIC library with -fPIC for linking into KCModule
+add_library(WKDockerCore STATIC
   dockerdaemon.cpp
-  constants.h
   constants.cpp
-  trayitem.h
   trayitem.cpp
-  configsettings.h
   configsettings.cpp
-  resources/resources.qrc
+  logging.cpp
+  appsettingsmanager.cpp
 )
-target_link_libraries(WKDockerApp
-                      Qt${QT_VERSION_MAJOR}::Core
-                      Qt${QT_VERSION_MAJOR}::Widgets
-                      Qt${QT_VERSION_MAJOR}::DBus)
+set_target_properties(WKDockerCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(WKDockerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(WKDockerCore
+  Qt${QT_VERSION_MAJOR}::Core
+  Qt${QT_VERSION_MAJOR}::Widgets
+  Qt${QT_VERSION_MAJOR}::DBus
+)
 
-include(GNUInstallDirs)
+# Build KCModule for KDE System Settings integration
+# KCModule uses K_PLUGIN_FACTORY_WITH_JSON which handles its own MOC, disable AUTOMOC for it
+add_subdirectory(kcm)
+
+add_executable(WKDockerApp main.cpp)
+target_link_libraries(WKDockerApp WKDockerCore)
+
+# Default impl sources
+target_sources(WKDockerCore PRIVATE
+  defaultshortcutinvoker.cpp
+  defaulttrayitemfactory.cpp
+)
+
+# Enable testing and add test directory if requested
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(tests)
+endif()
+
 install(TARGETS WKDockerApp
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
-configure_file(dbus-service/org.andtru.wkdocker.service.in
-               ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service
-        DESTINATION ${KDE_INSTALL_DBUSSERVICEDIR})
+
+# Write the D-Bus service file at install time so the Exec= path reflects
+# the chosen install prefix and bindir. When users perform a staged install
+# with DESTDIR set (eg. DESTDIR="$PWD/stage" cmake --install ...), the
+# install-time script will write into $ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/...
+install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/install-dbus-service.cmake")
+
+# Provide an uninstall target that removes files listed in the install manifest
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/uninstall.cmake.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/uninstall.cmake"
+               @ONLY)
+add_custom_target(uninstall
+                  COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_BINARY_DIR}/uninstall.cmake"
+                  COMMENT "Uninstall WKDockerApp (removes files from install_manifest.txt)")

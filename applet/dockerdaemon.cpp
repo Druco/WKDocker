@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2025 Bruce Anderson <bcom@andtru.org>
+ *  Copyright (C) 2026 Eduard Litovskikh <erfea.tux@gmail.com>
  *
  * This is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -32,15 +33,35 @@
 #include "dockerdaemon.h"
 #include "trayitem.h"
 #include "constants.h"
+#include <memory>
+#include <utility>
+#include <QtDBus/QDBusInterface>
+#include <QWidget>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QApplication>
+#include <QIcon>
+#include <QDebug>
+#include <new>
+#include <QDir>
+#include <QFile>
+#include <QByteArray>
+#include <QDateTime>
 
-#define SCRIPT_SERVICE_NAME "org.kde.kglobalaccel"
+#include "defaultshortcutinvoker.h"
+#include "defaulttrayitemfactory.h"
+#include "logging.h"
+#include "configsettings.h"
 
 /* Constructor */
-DockerDaemon::DockerDaemon(QWidget *parent)
-    : m_iface(QDBusInterface(SCRIPT_SERVICE_NAME, "/component/kwin"))
+DockerDaemon::DockerDaemon(QWidget *parent,
+                           std::unique_ptr<TrayItemFactoryInterface> trayFactory,
+                           std::unique_ptr<ShortcutInvokerInterface> shortcutInvoker)
+    : QObject(parent)
+    , m_configFile(QSettings())
+    , m_registeredDbus(false)
+    , m_trayItemFactory(trayFactory ? std::move(trayFactory) : std::make_unique<DefaultTrayItemFactory>())
+    , m_shortcutInvoker(shortcutInvoker ? std::move(shortcutInvoker) : std::make_unique<DefaultShortcutInvoker>())
 {
     // Setup the DBus connection interface
     auto connection = QDBusConnection::sessionBus();
@@ -52,19 +73,83 @@ DockerDaemon::DockerDaemon(QWidget *parent)
         return;
     }
     for (int i=0; i<NUM_SLOTS; i++) {
-        m_dockedWindows[i] = NULL;
+        m_dockedWindows[i] = nullptr;
     }
 
+    // Cleanup old temporary icon files from previous runs
+    cleanupOldTempIcons();
+
+    m_configFileName = m_configFile.fileName();
+    m_configFileFormat = m_configFile.format();
+
     // register DBus object at org.kde.myapp/foobar
-    QDBusConnection::sessionBus().registerService("org.andtru.wkdocker");
-    QDBusConnection::sessionBus().registerObject("/docker", this, QDBusConnection::ExportScriptableContents);
+    bool ok = QDBusConnection::sessionBus().registerService("org.andtru.wkdocker");
+    if (ok) {
+        ok = QDBusConnection::sessionBus().registerObject("/docker", this, QDBusConnection::ExportScriptableContents);
+    }
+    m_registeredDbus = ok;
+
+    // Prepare retry timer for robust invoker notifications: sometimes the
+    // QDBus service used to synthesize a global hotkey isn't immediately
+    // available. Retry a few times to improve reliability in transient
+    // environments (session startup, slow desktops).
+    m_shortcutRetryTimer = new QTimer(this);
+    m_shortcutRetryTimer->setInterval(SHORTCUT_RETRY_INTERVAL_MS);
+    connect(m_shortcutRetryTimer, &QTimer::timeout, this, &DockerDaemon::tryInvokeShortcutRetry);
+
+    // Enqueue a RescanWindows command to ask the KWin script to check existing
+    // windows and auto-dock any that match saved configuration. This handles
+    // the case where the daemon restarted while windows are already running.
+    if (m_registeredDbus) {
+        const CommandStruct c = {-1, RescanWindows};
+        m_commandQueue.enqueue(c);
+        invokeShortcut();
+    }
+
+    WKDocker::Logging::logInfo(QStringLiteral("DockerDaemon constructed; dbus registered=%1").arg(m_registeredDbus));
 }
 
 // Deconstructor
 DockerDaemon::~DockerDaemon()
 {
-    QDBusConnection::sessionBus().unregisterObject("/docker");
-    QDBusConnection::sessionBus().unregisterService("org.andtru.wkdocker");
+    if (m_registeredDbus) {
+        QDBusConnection::sessionBus().unregisterObject("/docker");
+        QDBusConnection::sessionBus().unregisterService("org.andtru.wkdocker");
+        m_registeredDbus = false;
+    }
+
+    // Cleanup any remaining docked windows to avoid leaks in tests
+    for (int i = 0; i < NUM_SLOTS; ++i) {
+        if (m_dockedWindows[i]) {
+            delete m_dockedWindows[i]->config;
+            delete m_dockedWindows[i]->item;
+            delete m_dockedWindows[i];
+            m_dockedWindows[i] = nullptr;
+        }
+    }
+}
+
+/*
+ * cleanupOldTempIcons
+ * Remove temporary icon files older than 7 days to prevent disk bloat.
+ */
+void DockerDaemon::cleanupOldTempIcons()
+{
+    QString tempDirPath = QDir::tempPath() + "/wkdocker/icons";
+    QDir tempDir(tempDirPath);
+
+    if (!tempDir.exists()) {
+        return;
+    }
+
+    QDateTime sevenDaysAgo = QDateTime::currentDateTime().addDays(-7);
+    QFileInfoList entries = tempDir.entryInfoList(QDir::Files);
+
+    for (const QFileInfo &entry : entries) {
+        if (entry.lastModified() < sevenDaysAgo) {
+            QFile::remove(entry.absoluteFilePath());
+        }
+    }
 }
 
 /*
@@ -90,7 +175,21 @@ void DockerDaemon::addNewWindow(int slotIndex, QString windowName, QString windo
 
     DockedWindow *currentWindow = new DockedWindow;
     currentWindow->config = new ConfigSettings(m_configFile, windowName);
-    currentWindow->item = new TrayItem(slotIndex, windowName, windowTitle, currentWindow->config);
+    currentWindow->item = m_trayItemFactory->create(slotIndex, windowName, windowTitle, currentWindow->config);
+
+    if (!currentWindow->item) {
+        // Factory declined to create a GUI object (useful for headless tests).
+        // Clean up the config we created and do not register the docked window.
+        delete currentWindow->config;
+        delete currentWindow;
+        // Still notify the kwin script that a setup is available for this slot.
+        updateConfiguration(slotIndex);
+        return;
+    }
+
+    // Try to set icon from theme (fallback)
+    currentWindow->item->setWindowIconFromFile(QString(), windowName);
+
     m_dockedWindows[slotIndex] = currentWindow;
     connect(currentWindow->item, SIGNAL(about()), this, SLOT(about()));
     connect(currentWindow->item, SIGNAL(updateConfiguration(int)), this, SLOT(updateConfiguration(int)));
@@ -100,17 +199,121 @@ void DockerDaemon::addNewWindow(int slotIndex, QString windowName, QString windo
     connect(currentWindow->item, SIGNAL(toggleHideShow(int)), this, SLOT(toggleHideShow(int)));
 
     updateConfiguration(slotIndex);
+
+    // Mark this application to auto-dock on future launches with this specific caption
+    currentWindow->config->setConfigItem(AUTODOCK_KEY, true);
+    currentWindow->config->setConfigItem(DOCKED_CAPTION_KEY, windowTitle);
+    currentWindow->config->saveSettingsApp();
+}
+
+/*
+ * setWindowIcon
+ * Called from KWin script to set the window icon after the dock is created.
+ * Saves the icon from base64 and sets it on the TrayItem.
+ */
+void DockerDaemon::setWindowIcon(int slotIndex, QString iconBase64)
+{
+    WKDocker::Logging::logInfo(QStringLiteral("setWindowIcon called: slot=%1, base64 length=%2")
+        .arg(slotIndex).arg(iconBase64.length()));
+
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIcon: invalid slot index %1").arg(slotIndex));
+        return;
+    }
+    if (!m_dockedWindows[slotIndex]) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIcon: m_dockedWindows[%1] is NULL").arg(slotIndex));
+        return;
+    }
+    if (!m_dockedWindows[slotIndex]->item) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIcon: item for slot %1 is NULL").arg(slotIndex));
+        return;
+    }
+
+    QString iconPath = saveWindowIconToFile(iconBase64, slotIndex, m_dockedWindows[slotIndex]->config->windowName());
+    WKDocker::Logging::logInfo(QStringLiteral("setWindowIcon: iconPath returned='%1'").arg(iconPath));
+    m_dockedWindows[slotIndex]->item->setWindowIconFromFile(iconPath, m_dockedWindows[slotIndex]->config->windowName());
+}
+
+/*
+ * setWindowIconFromWindow
+ * Called from KWin script to set the window icon.
+ * On X11: tries to get icon via KWindowInfo
+ * On Wayland: falls back to theme icon using resourceClass
+ */
+void DockerDaemon::setWindowIconFromWindow(int slotIndex, const QString &resourceClass)
+{
+    WKDocker::Logging::logInfo(QStringLiteral("setWindowIconFromWindow called: slot=%1, resourceClass=%2")
+        .arg(slotIndex).arg(resourceClass));
+
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIconFromWindow: invalid slot index %1").arg(slotIndex));
+        return;
+    }
+    if (!m_dockedWindows[slotIndex]) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIconFromWindow: m_dockedWindows[%1] is NULL").arg(slotIndex));
+        return;
+    }
+    if (!m_dockedWindows[slotIndex]->item) {
+        WKDocker::Logging::logWarn(QStringLiteral("setWindowIconFromWindow: item for slot %1 is NULL").arg(slotIndex));
+        return;
+    }
+
+    // On Wayland, we cannot get window-specific icons (like favicons) from clients.
+    // The protocol doesn't support it. We'll fall back to theme icon which is the
+    // application icon. This is the best we can do on Wayland.
+    // On X11, KWindowInfo could potentially get the window icon, but the KWin
+    // scripting API doesn't expose the window ID needed for that.
+    // The fallback to theme icon (via setWindowIconFromFile with empty iconPath)
+    // will try to find an icon matching the resourceClass.
+
+    m_dockedWindows[slotIndex]->item->setWindowIconFromFile(QString(), resourceClass);
+}
+
+/*
+ * saveWindowIconToFile
+ * Saves base64-encoded window icon to a temporary file and returns the path.
+ * If base64 is empty or saving fails, returns empty string.
+ */
+QString DockerDaemon::saveWindowIconToFile(const QString &base64Data, int slotIndex, const QString &resourceClass)
+{
+    if (base64Data.isEmpty()) {
+        WKDocker::Logging::logWarn(QStringLiteral("saveWindowIconToFile: base64 data is EMPTY for slot=%1, resourceClass=%2")
+            .arg(slotIndex).arg(resourceClass));
+        return QString();
+    }
+
+    WKDocker::Logging::logInfo(QStringLiteral("saveWindowIconToFile: slot=%1, resourceClass=%2, base64 length=%3")
+        .arg(slotIndex).arg(resourceClass).arg(base64Data.length()));
+
+    QString tempDir = QDir::tempPath() + "/wkdocker/icons";
+    if (!QDir().mkpath(tempDir)) {
+        WKDocker::Logging::logWarn(QStringLiteral("saveWindowIconToFile: failed to create temp dir"));
+        return QString();
+    }
+
+    QString fileName = tempDir + QString("/icon_%1_%2.png").arg(slotIndex).arg(QDateTime::currentMSecsSinceEpoch());
+
+    QByteArray imageData = QByteArray::fromBase64(base64Data.toLatin1());
+    WKDocker::Logging::logInfo(QStringLiteral("saveWindowIconToFile: decoded data size=%1 bytes").arg(imageData.size()));
+
+    QFile file(fileName);
+    if (!file.open(QIODevice::WriteOnly)) {
+        WKDocker::Logging::logWarn(QStringLiteral("saveWindowIconToFile: failed to open file for writing: %1").arg(fileName));
+        return QString();
+    }
+    file.write(imageData);
+    file.close();
+    WKDocker::Logging::logInfo(QStringLiteral("saveWindowIconToFile: successfully saved to %1").arg(fileName));
+
+    return fileName;
 }
 
 // Handle an updateConfiguration call from the kwin script
 void DockerDaemon::updateConfiguration(int slotIndex)
 {
-    if (m_iface.isValid()) {
-        const CommandStruct c = {slotIndex, SetupAvailable};
-        m_commandQueue.enqueue(c);
-        m_iface.call("invokeShortcut", "dockerCommandAvailable");
-        return;
-    }
+    const CommandStruct c = {slotIndex, SetupAvailable};
+    m_commandQueue.enqueue(c);
+    invokeShortcut();
 }
 
 // Handle a requestCommand from the kwin script.
@@ -120,7 +323,9 @@ void DockerDaemon::requestCommand(int &slotIndex, int &command) {
         slotIndex = commandStruct.slotIndex;
         command = commandStruct.command;
     } else {
-        printf("requestCommand: queue was empty\n");
+        // deterministically return -1,-1 to indicate empty
+        slotIndex = -1;
+        command = -1;
     }
 };
 
@@ -134,6 +339,16 @@ void DockerDaemon::requestSetup(int slotIndexIn,
                                 bool &sticky)
 {
     slotIndexOut = slotIndexIn;
+    if (slotIndexIn < 0 || slotIndexIn >= NUM_SLOTS || m_dockedWindows[slotIndexIn] == nullptr) {
+        // default values
+        skipPager = false;
+        skipTaskbar = false;
+        iconifyIfMinimized = DEFAULT_IconifyIfMinimized;
+        lockToDeskTop = DEFAULT_LockToDesktop;
+        sticky = DEFAULT_Sticky;
+        return;
+    }
+
     ConfigSettings *currentConfig = m_dockedWindows[slotIndexIn]->config;
 
     currentConfig->getConfigItem(SKIP_PAGER_KEY, skipPager);
@@ -141,6 +356,78 @@ void DockerDaemon::requestSetup(int slotIndexIn,
     currentConfig->getConfigItem(ICONIFY_IF_MINIMIZED_KEY, iconifyIfMinimized);
     currentConfig->getConfigItem(LOCK_TO_DESKTOP_KEY, lockToDeskTop);
     currentConfig->getConfigItem(STICKY_KEY, sticky);
+}
+
+void DockerDaemon::requestGlobalSettings(QString &pickShortcut)
+{
+    // Return globally stored pick shortcut if available. Default to Meta+Shift+P
+    QString val = ConfigSettings::getPickShortcut();
+    pickShortcut = val;
+}
+
+void DockerDaemon::shouldAutoDock(const QString &appKey, const QString &caption, bool &enabled)
+{
+    // First check runtime docked windows (in case daemon is running with docked windows)
+    int runtimeMatchCount = 0;
+    bool runtimeCaptionMatches = false;
+    
+    for (int i = 0; i < NUM_SLOTS; ++i) {
+        if (m_dockedWindows[i] != nullptr) {
+            ConfigSettings *cfg = m_dockedWindows[i]->config;
+            QString storedCaption;
+            cfg->getConfigItem(DOCKED_CAPTION_KEY, storedCaption);
+            bool autoDockEnabled = false;
+            cfg->getConfigItem(AUTODOCK_KEY, autoDockEnabled);
+            
+            if (autoDockEnabled) {
+                runtimeMatchCount++;
+                if (storedCaption == caption) {
+                    runtimeCaptionMatches = true;
+                }
+            }
+        }
+    }
+    
+    // If runtime has matching docked window, use that result
+    if (runtimeMatchCount > 0) {
+        if (runtimeMatchCount > 1 && !runtimeCaptionMatches) {
+            enabled = false;
+            qWarning() << "WKDocker: Multiple windows from" << appKey << "are docked, cannot auto-dock ambiguous window:" << caption;
+        } else if ((runtimeMatchCount == 1 && runtimeCaptionMatches) || (runtimeMatchCount > 0 && runtimeCaptionMatches)) {
+            enabled = true;
+        } else {
+            enabled = false;
+        }
+        return;
+    }
+    
+    // No runtime matches - check persisted config for this appKey
+    m_configFile.beginGroup(appKey);
+    bool autoDockEnabled = m_configFile.value(AUTODOCK_KEY, false).toBool();
+    QString storedCaption = m_configFile.value(DOCKED_CAPTION_KEY, QString()).toString();
+    m_configFile.endGroup();
+    
+    if (autoDockEnabled && storedCaption == caption) {
+        enabled = true;
+    } else {
+        enabled = false;
+    }
+}
+
+void DockerDaemon::setConfigFile(const QSettings &settings)
+{
+    // Store provided settings info and reopen internal settings from same file
+    m_configFileName = settings.fileName();
+    m_configFileFormat = settings.format();
+    // QSettings is non-copyable. Reconstruct the member in-place to point at the
+    // requested backend/file so subsequent reads use the same file as the test.
+    m_configFile.~QSettings();
+    new (&m_configFile) QSettings(m_configFileName, m_configFileFormat);
+}
+
+void DockerDaemon::setGlobalPickShortcut(const QString &pickShortcut)
+{
+    m_configFile.setValue("Global/PickShortcut", pickShortcut);
 }
 
 // Possible future enhancement - In case we need to keep track for some reason in the future
@@ -155,14 +442,28 @@ void DockerDaemon::onManualMinimizeChange(int slotIndex, bool minimized)
  */
 void DockerDaemon::onClientClosed(int slotIndex)
 {
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
+        qWarning() << "onClientClosed: invalid slot index" << slotIndex;
+        return;
+    }
+
     DockedWindow *currentWindow = m_dockedWindows[slotIndex];
 
-    if (currentWindow == NULL)
+    if (currentWindow == nullptr)
         return;
+    // Remove any pending commands referring to this slot
+    QQueue<CommandStruct> filtered;
+    while (!m_commandQueue.isEmpty()) {
+        CommandStruct cs = m_commandQueue.dequeue();
+        if (cs.slotIndex != slotIndex)
+            filtered.enqueue(cs);
+    }
+    m_commandQueue = filtered;
+
     delete currentWindow->config;
     delete currentWindow->item;
     delete currentWindow;
-    m_dockedWindows[slotIndex] = NULL;
+    m_dockedWindows[slotIndex] = nullptr;
 }
 
 /*
@@ -174,7 +475,9 @@ void DockerDaemon::onClientClosed(int slotIndex)
  */
 void DockerDaemon::onCaptionChanged(int slotIndex, QString newTitle)
 {
-    m_dockedWindows[slotIndex]->item->changeWindowTitle(newTitle);
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) return;
+    if (m_dockedWindows[slotIndex] && m_dockedWindows[slotIndex]->item)
+        m_dockedWindows[slotIndex]->item->changeWindowTitle(newTitle);
 }
 
 /*
@@ -186,7 +489,7 @@ void DockerDaemon::onCaptionChanged(int slotIndex, QString newTitle)
 void DockerDaemon::toggleHideShow(int slotIndex)
 {
     m_commandQueue.enqueue( {slotIndex, ToggleWindowState});
-    m_iface.call("invokeShortcut", "dockerCommandAvailable");
+    invokeShortcut();
 }
 
 /*
@@ -198,21 +501,25 @@ void DockerDaemon::toggleHideShow(int slotIndex)
 void DockerDaemon::doUndock(int slotIndex)
 {
     DockedWindow *currentWindow = m_dockedWindows[slotIndex];
-    if (currentWindow != NULL) {
+    if (currentWindow != nullptr) {
         m_commandQueue.enqueue( {slotIndex, UndockWindow});
-        m_iface.call("invokeShortcut", "dockerCommandAvailable");
+        invokeShortcut();
+
+        // Before removing, clear the AutoDockOnLaunch flag so future launches are not auto-docked
+        currentWindow->config->setConfigItem(AUTODOCK_KEY, false);
+        currentWindow->config->saveSettingsApp();
 
         delete currentWindow->config;
         delete currentWindow->item;
         delete currentWindow;
-        m_dockedWindows[slotIndex] = NULL;
+        m_dockedWindows[slotIndex] = nullptr;
     }
 }
 
 void DockerDaemon::doUndockAll()
 {
-    for (int i; i < NUM_SLOTS; i++) {
-        if (m_dockedWindows[i] != NULL) {
+    for (int i = 0; i < NUM_SLOTS; ++i) {
+        if (m_dockedWindows[i] != nullptr) {
             doUndock(i);
         }
     }
@@ -225,20 +532,94 @@ void DockerDaemon::doUndockAll()
  */
 void DockerDaemon::closeWindow(int slotIndex)
 {
+    if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
+        qWarning() << "closeWindow: invalid slot index" << slotIndex;
+        return;
+    }
     m_commandQueue.enqueue({slotIndex, CloseWindow});
-    m_iface.call("invokeShortcut", "dockerCommandAvailable");
+    invokeShortcut();
 }
 
 void DockerDaemon::about()
 {
     QMessageBox aboutBox;
 
-    aboutBox.setIconPixmap(QPixmap(":/images/kdocker.png"));
+    aboutBox.setIconPixmap(QIcon::fromTheme("view-conceal").pixmap(64, 64));
     aboutBox.setWindowTitle(tr("About %1 - %2").arg(qApp->applicationName()).arg(qApp->applicationVersion()));
     aboutBox.setText(Constants::ABOUT_MESSAGE);
-    aboutBox.setInformativeText(tr("See %1 for more information.").arg("<a href=\"https://github.com/user-none/KDocker\">https://github.com/user-none/KDocker</a>"));
+    aboutBox.setInformativeText(tr("See %1 for more information.").arg(Constants::WEBSITE));
 
     aboutBox.setStandardButtons(QMessageBox::Ok);
     aboutBox.exec();
 }
 
+void DockerDaemon::showError(const QString &title, const QString &message)
+{
+    QMessageBox::critical(0, title, message);
+}
+
+void DockerDaemon::invokeShortcut()
+{
+    if (m_shortcutInvoker && m_shortcutInvoker->isValid()) {
+        m_shortcutInvoker->invokeShortcut(QStringLiteral("dockerCommandAvailable"));
+        // reset retry state
+        if (m_shortcutRetryTimer->isActive()) {
+            m_shortcutRetryTimer->stop();
+            m_shortcutRetryCount = 0;
+        }
+        return;
+    }
+
+    // If invoker isn't valid right now, start retrying for a short period.
+    if (!m_shortcutRetryTimer->isActive()) {
+        m_shortcutRetryCount = 0;
+        m_shortcutRetryTimer->start();
+    }
+}
+
+void DockerDaemon::tryInvokeShortcutRetry()
+{
+    if (m_shortcutInvoker && m_shortcutInvoker->isValid()) {
+        m_shortcutInvoker->invokeShortcut(QStringLiteral("dockerCommandAvailable"));
+        m_shortcutRetryTimer->stop();
+        m_shortcutRetryCount = 0;
+        return;
+    }
+
+    ++m_shortcutRetryCount;
+    if (m_shortcutRetryCount >= MAX_SHORTCUT_RETRIES) {
+        // Give up for now; leave queue intact so script can poll later
+        m_shortcutRetryTimer->stop();
+        m_shortcutRetryCount = 0;
+        qWarning() << "DockerDaemon::invokeShortcut: giving up after retries";
+    }
+}
+
+/*
+ * settingsChanged
+ * Called from KCModule via D-Bus when user changes settings in System Settings.
+ * This allows real-time updates without restarting the daemon.
+ */
+void DockerDaemon::settingsChanged(bool loggingEnabled, const QString &pickShortcut)
+{
+    // Only update logging state if actually changed
+    bool currentLoggingEnabled = WKDocker::Logging::isLoggingEnabled();
+    if (loggingEnabled != currentLoggingEnabled) {
+        WKDocker::Logging::setLoggingEnabled(loggingEnabled);
+        WKDocker::Logging::logInfo(QStringLiteral("Logging enabled changed to: %1").arg(loggingEnabled));
+    }
+
+    // Update pick shortcut only if changed
+    QString currentShortcut = ConfigSettings::getPickShortcut();
+    if (!pickShortcut.isEmpty() && pickShortcut != currentShortcut) {
+        ConfigSettings::setPickShortcut(pickShortcut);
+        WKDocker::Logging::logInfo(QStringLiteral("Pick shortcut updated to: %1").arg(pickShortcut));
+    }
+
+    // Broadcast to all TrayItems that global settings changed
+    for (int i = 0; i < NUM_SLOTS; ++i) {
+        if (m_dockedWindows[i] != nullptr) {
+            updateConfiguration(i);
+        }
+    }
+}

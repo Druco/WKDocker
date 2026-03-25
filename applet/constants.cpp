@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2025 Bruce Anderson <bcom@andtru.org>
+ *  Copyright (C) 2026 Eduard Litovskikh <erfea.tux@gmail.com>
  *
  * This is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,3 +26,4 @@ const QString Constants::DOM_NAME    = "andtru.org";
 const QString Constants::WEBSITE     = "https://github.com/Druco/WKDocker";
 const QString Constants::APP_VERSION = "0.6";
 const QString Constants::ABOUT_MESSAGE = QString("%1 %2\n\n%3").arg(Constants::APP_NAME).arg(Constants::APP_VERSION).arg(Constants::WEBSITE);
+const QStringList Constants::SYSTEM_GROUPS = {"_GLOBAL_DEFAULTS", "Global"};
