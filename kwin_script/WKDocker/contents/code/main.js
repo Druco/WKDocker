@@ -17,7 +17,7 @@
  * USA.
  */
 
-/* These four constants must match those defined in 'constants.h'
+/* These constants must match those defined in 'constants.h'
    in the applet directory
 */
 const NUM_SLOTS = 10;
@@ -28,49 +28,89 @@ const NOT_NORMAL_WINDOW = -3;
 /* These constants must match the values in the Command enum as
    defined in 'dockerdaemon.h' in the applet source code.
 */
+const NO_COMMAND          = 0;
 const TOGGLE_WINDOW_STATE = 4001;
 const UNDOCK_WINDOW       = 4002;
 const UNDOCK_ALL          = 4003;
 const CLOSE_WINDOW        = 4004;
 const SETUP_AVAILABLE     = 4005;
 
-var clientList = [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}];
-var clientValid = [false, false, false, false, false, false, false, false, false, false];
-var currentClientIndex = -1;
-var returnval = "default";
-var q1 = 0;
+const DBUS_SERVICE   = "org.andtru.wkdocker";
+const DBUS_PATH      = "/docker";
+const DBUS_INTERFACE = "org.andtru.wkdocker.DockerDaemon";
+
+/* One entry per slot: null when the slot is free, otherwise an object
+   holding the KWin window, its settings and the signal handlers we
+   connected (so they can be disconnected again on undock).
+*/
+var slots = [];
+for (var s = 0; s < NUM_SLOTS; ++s) {
+    slots.push(null);
+}
+
+function slotOf(window)
+{
+    for (var i = 0; i < NUM_SLOTS; ++i) {
+        if (slots[i] !== null && slots[i].window === window) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function isOnCurrentDesktop(window)
+{
+    if (window.onAllDesktops) {
+        return true;
+    }
+    var current = workspace.currentDesktop;
+    var desktops = window.desktops;
+    for (var i = 0; i < desktops.length; ++i) {
+        if (desktops[i].id === current.id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Hide/show the window in the taskbar and task switcher according
+   to whether it is currently iconified to the tray.
+*/
+function applyVisibility(slot)
+{
+    var w = slot.window;
+    if (w.minimized && slot.iconified) {
+        w.skipTaskbar = true;
+        w.skipSwitcher = true;
+    } else {
+        w.skipTaskbar = slot.skipTaskbar;
+        w.skipSwitcher = slot.skipPager;
+    }
+}
 
 /* dockerCommandAvailable requests a command from the applet.
-   In a perfect world, the applet could just send a command
-   to the kwin script but it appears that the only way to
-   send an asynchronous message to a kwin script is by using
-   simulated hotkey command on the DBus and even then, it
-   can only send the hotkey without any parameters.
-
-   In order to avoid requiring a dozen different hotkeys
-   defined (which would never be used by a user directly),
-   only one was defined which tells the kwin script that
-   a command is available and it can then request the
-   actual command along with any necessary parameters
-   via DBus calls.
+   The only way for the applet to poke a KWin script asynchronously
+   is by invoking a (keyless) global shortcut, which cannot carry
+   parameters. So the applet invokes this shortcut and the script then
+   asks for the actual command. The daemon also reports how many
+   commands are still queued so that none are lost if shortcut
+   invocations get coalesced.
 */
 function dockerCommandAvailable()
 {
-    callDBus("org.andtru.wkdocker",
-             "/docker",
-             "org.andtru.wkdocker.DockerDaemon",
-             "requestCommand",
-             function(slotIndex, command) {processCommand(slotIndex, command);}
-            );
+    callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "requestCommand", function(slotIndex, command, pending) {
+        processCommand(slotIndex, command);
+        if (pending > 0) {
+            dockerCommandAvailable();
+        }
+    });
 }
 
-/* Process the command received from the applet */
 function processCommand(slotIndex, command)
 {
-    currentClientIndex = slotIndex;
     switch (command) {
     case TOGGLE_WINDOW_STATE:
-        toggleWindowState(slotIndex, command);
+        toggleWindowState(slotIndex);
         break;
     case UNDOCK_WINDOW:
         undockWindow(slotIndex);
@@ -83,324 +123,224 @@ function processCommand(slotIndex, command)
         break;
     case SETUP_AVAILABLE:
         getAvailableSetup(slotIndex);
-        break
-   }
+        break;
+    case NO_COMMAND:
+    default:
+        break;
+    }
 }
-    
-/* Called (eventually) after the user clicks on the icon in the
-   system tray. Activates the window and brings it to the top
-   when it isn't. If the window is active and on top, it
-   iconifies it back to the system tray.
+
+function validSlot(slotIndex)
+{
+    return slotIndex >= 0 && slotIndex < NUM_SLOTS && slots[slotIndex] !== null;
+}
+
+/* Called after the user clicks on the icon in the system tray.
+   Activates the window when it isn't active/visible; iconifies it
+   back to the system tray when it is.
 */
 function toggleWindowState(slotIndex)
 {
-    var currentDesktop = workspace.currentDesktop;
-    var topNormalWindow = 0;
-
-    if (slotIndex < 0 || !clientValid[slotIndex]) {
+    if (!validSlot(slotIndex)) {
         return;
     }
+    var slot = slots[slotIndex];
+    var w = slot.window;
 
-    var activeClient = clientList[slotIndex]["WindowID"];
-
-    // If window is on top, on the current desktop, and not minimized then minimize it
-    for (var i = workspace.stackingOrder.length - 1; i >= 0; --i) {
-        if (workspace.stackingOrder[i].normalWindow) {
-            topNormalWindow = workspace.stackingOrder[i];
+    // Topmost visible normal window on the current desktop
+    var topWindow = null;
+    var order = workspace.stackingOrder;
+    for (var i = order.length - 1; i >= 0; --i) {
+        var c = order[i];
+        if (c.normalWindow && !c.minimized && isOnCurrentDesktop(c)) {
+            topWindow = c;
             break;
         }
     }
 
-    if (activeClient == topNormalWindow &&
-        (activeClient.onAllDesktops || activeClient.desktops[0] == currentDesktop) &&
-        activeClient.minimized == false) {
-        activeClient.minimized = true;
-        clientList[slotIndex]["Minimized"] = true;
-        activeClient.skipTaskbar = true;
-        activeClient.skipSwitcher = true;
+    var visibleHere = !w.minimized && isOnCurrentDesktop(w);
 
-    // If window is visible on current desktop but not active, make it active
-    } else if ((activeClient.onAllDesktops || activeClient.desktops[0] == currentDesktop) && !activeClient.minimized) {
-        workspace.activeWindow = activeClient;
-        activeClient.skipTaskbar = clientList[slotIndex]["SkipTaskBar"];
-        activeClient.skipSwitcher = clientList[slotIndex]["SkipPager"];
-    // Otherwise it is on another desktop, so make it active and either move it
-    // to the current desktop (LockToDesktop == false) or switch to the desktop it is on
-    } else {
-        if (clientList[slotIndex]["LockToDesktop"]){
-            if (!activeClient.onAllDesktops && activeClient.moveable) {
-                workspace.currentDesktop = activeClient.desktops[0];
-            }
-        } else if (!activeClient.onAllDesktops){
-            activeClient.desktops[0] = currentDesktop;
-        }
-
-        activeClient.minimized = false;
-        clientList[slotIndex]["Minimized"] = false;
-        workspace.activeWindow = activeClient;
-        activeClient.skipTaskbar = clientList[slotIndex]["SkipTaskBar"];
-        activeClient.skipSwitcher = clientList[slotIndex]["SkipPager"];
-    }
-}
-
-/* Called when the user selects "Undock Window" from the context
-   menu of the system tray icon. Removes the window from control
-   of the application and if currently iconified, it restores
-   the window to the desktop.
-*/
-function undockWindow(slotIndex)
-{
-    if (clientValid[slotIndex] == true) {
-        var activeClient = clientList[slotIndex]["WindowID"];
-
-        activeClient.minimized = false;
-        clientList[slotIndex]["Minimized"] = false;
-        activeClient.skipTaskbar = false;
-        activeClient.skipSwitcher = false;
-        clientList[slotIndex] = {};
-        clientValid[slotIndex] = false;
-    }
-}
-
-/* When commanded by the applet, requests the current setup
-   and stores it to local storage.
-*/
-function getAvailableSetup(slotIndex)
-{
-    callDBus("org.andtru.wkdocker",
-             "/docker",
-             "org.andtru.wkdocker.DockerDaemon",
-             "requestSetup",
-             slotIndex,
-             function(a,b,c,d,e,f) {var ws = clientList[a];
-                                      if (ws["Initialized"] == false) {
-                                          ws["SkipPager"] = b;
-                                          ws["SkipTaskBar"] = c;
-                                          ws["IcdconifyIfMinimized"] = d;
-                                          ws["LockToDesktop"] = e;
-                                          ws["Sticky"] = f;
-                                          ws["Initialized"] = true;
-                                          clientList[a]["WindowID"].minimized = true;
-                                      } else {
-                                          // Store to local setup vars
-                                          ws["SkipPager"] = b;
-                                          ws["SkipTaskBar"] = c;
-                                          ws["IconifyIfMinimized"] = d;
-                                          ws["LockToDesktop"] = e;
-                                          ws["Sticky"] = f;
-
-                                          // Activate those that should be done immediately
-                                          // but only if not minimized
-                                          if (!ws["WindowID"].minimized) {
-                                              ws["WindowID"].skipSwitcher = b;
-                                              ws["WindowID"].skipTaskbar = c;
-                                          }
-                                          ws["WindowID"].onAllDesktops = f;
-                                      }
-                          }
-             )
-}
-             
-/* This is the only function directly tied to a hotkey that will actually
-   have a keyboard shortcut assigned to it. pickWindow() selects the
-   currently active window and adds it to the docker system, notifying the
-   applet that a new window has been added and sets up local storage.
-*/   
-function pickWindow()
-{
-    var selectedWindow = workspace.activeWindow;
-
-    // Check to make sure the window hasn't already been docked
-    for (var i = 0; i < NUM_SLOTS; ++i) {
-        if (clientValid[i] == true && clientList[i]["WindowID"] == selectedWindow) {
-            callDBus("org.andtru.wkdocker", 
-                     "/docker", 
-                     "org.andtru.wkdocker.DockerDaemon", 
-                     "addNewWindow", ALREADY_DOCKED, selectedWindow.resourceClass, "Error");
-            return;
-        }
-    }
-
-    if (!selectedWindow.normalWindow) {
-        callDBus("org.andtru.wkdocker", 
-                 "/docker", 
-                 "org.andtru.wkdocker.DockerDaemon", 
-                 "addNewWindow", NOT_NORMAL_WINDOW, selectedWindow.resourceClass, "Error");
+    if (visibleHere && (w === workspace.activeWindow || w === topWindow)) {
+        // Visible and on top: send it to the tray
+        slot.iconified = true;
+        w.minimized = true;
+        applyVisibility(slot);
         return;
     }
-        
-    // put the selected window into  the first empty slot 
-    for (var i = 0; i < NUM_SLOTS; ++i) {
-        if (clientValid[i] == false) {
-            currentClientIndex = i;
-            clientList[i] = {};
-            clientList[i]["WindowID"] = selectedWindow;
-            clientList[i]["Initialized"] = false;
 
-            clientValid[i] = true;
-
-            callDBus("org.andtru.wkdocker", 
-                     "/docker", 
-                     "org.andtru.wkdocker.DockerDaemon", 
-                     "addNewWindow", currentClientIndex,
-                                     clientList[i]["WindowID"].resourceClass,
-                                     clientList[i]["WindowID"].caption);
-            selectedWindow.minimizedChanged.connect(onMinimize);
-
-            switch(i) {
-            case 0:
-                selectedWindow.closed.connect(onClose0);
-                selectedWindow.captionChanged.connect(onCaptionChanged0);
-                break;
-            case 1:
-                selectedWindow.closed.connect(onClose1);
-                selectedWindow.captionChanged.connect(onCaptionChanged1);
-                break;
-            case 2:
-                selectedWindow.closed.connect(onClose2);
-                selectedWindow.captionChanged.connect(onCaptionChanged2);
-                break;
-            case 3:
-                selectedWindow.closed.connect(onClose3);
-                selectedWindow.captionChanged.connect(onCaptionChanged3);
-                break;
-            case 4:
-                selectedWindow.closed.connect(onClose4);
-                selectedWindow.captionChanged.connect(onCaptionChanged4);
-                break;
-            case 5:
-                selectedWindow.closed.connect(onClose5);
-                selectedWindow.captionChanged.connect(onCaptionChanged5);
-                break;
-            case 6:
-                selectedWindow.closed.connect(onClose6);
-                selectedWindow.captionChanged.connect(onCaptionChanged6);
-                break;
-            case 7:
-                selectedWindow.closed.connect(onClose7);
-                selectedWindow.captionChanged.connect(onCaptionChanged7);
-                break;
-            case 8:
-                selectedWindow.closed.connect(onClose8);
-                selectedWindow.captionChanged.connect(onCaptionChanged8);
-                break;
-            case 9:
-                selectedWindow.closed.connect(onClose9);
-                selectedWindow.captionChanged.connect(onCaptionChanged9);
-                break;
+    if (!isOnCurrentDesktop(w)) {
+        if (slot.lockToDesktop) {
+            // Switch to the desktop the window lives on
+            if (w.desktops.length > 0) {
+                workspace.currentDesktop = w.desktops[0];
             }
-            return;
+        } else {
+            // Bring the window to the current desktop
+            w.desktops = [workspace.currentDesktop];
         }
     }
-    // There wasn't an empty slot so notify the companion app
-    callDBus("org.andtru.wkdocker", 
-             "/docker", 
-             "org.andtru.wkdocker.DockerDaemon", 
-             "addNewWindow", SLOTS_FULL, selectedWindow.resourceClass);
+
+    slot.iconified = false;
+    w.minimized = false;
+    applyVisibility(slot);
+    workspace.activeWindow = w;
 }
 
-/* Callback initiated when a user manually minimizes a window from the
-   title bar. The applet is notified which allows the Iconify on Minimize
-   functionality.
-*/
-function onMinimize()
+function disconnectSlot(slot)
 {
-    //Find if one of our windows has changed
-    for (var i=0; i<NUM_SLOTS; ++i) {
-        testWindow = clientList[i]["WindowID"];
-        if (clientValid[i] && testWindow.minimized != clientList[i]["Minimized"]) {
-            clientList[i]["Minimized"] = testWindow.minimized;
-            if (testWindow.minimized == true) {
-                testWindow.skipTaskbar = true;
-                testWindow.skipSwitcher = true;
-            } else {
-                testWindow.skipTaskbar = clientList[i]["SkipTaskBar"];
-                testWindow.skipPager = clientList[i]["SkipPager"];
-            }
-        }
+    try {
+        slot.window.minimizedChanged.disconnect(slot.onMinimized);
+        slot.window.captionChanged.disconnect(slot.onCaption);
+    } catch (e) {
+        // Window may already be gone
     }
 }
 
-/* Callbacks initiated when a user manually closes a window from the
-   title bar. The applet is notified, so that the window can be
-   removed from applet control.
-
-   Multiple functions are used because it is apparently impossible to
-   determine which window generated the signal, so a separate callback
-   is defined for each of the 10 windows being handled by the
-   docker system.
-*/
-function onClose0() {onClose(0);}
-function onClose1() {onClose(1);}
-function onClose2() {onClose(2);}
-function onClose3() {onClose(3);}
-function onClose4() {onClose(4);}
-function onClose5() {onClose(5);}
-function onClose6() {onClose(6);}
-function onClose7() {onClose(7);}
-function onClose8() {onClose(8);}
-function onClose9() {onClose(9);}
-
-function onClose(slotIndex)
+/* Remove a window from our control and restore it to the desktop. */
+function undockWindow(slotIndex)
 {
-    clientList[slotIndex] = {};
-    clientValid[slotIndex] = false;
-    callDBus("org.andtru.wkdocker",
-             "/docker",
-             "org.andtru.wkdocker.DockerDaemon",
-             "onClientClosed",
-             currentClientIndex);
+    if (!validSlot(slotIndex)) {
+        return;
+    }
+    var slot = slots[slotIndex];
+    slots[slotIndex] = null;
+    disconnectSlot(slot);
+
+    var w = slot.window;
+    w.skipTaskbar = false;
+    w.skipSwitcher = false;
+    w.minimized = false;
 }
 
-/* Callbacks initiated when the caption (title in the title
-   bar) changes. Used to update the tooltip and (if enabled)
-   pop up the "balloon" dialog.
-
-   Multiple functions are used because it is apparently impossible to
-   determine which window generated the signal, so a separate callback
-   is defined for each of the 10 windows being handled by the
-   docker system.
-*/
-function onCaptionChanged0() {onCaptionChanged(0);}
-function onCaptionChanged1() {onCaptionChanged(1);}
-function onCaptionChanged2() {onCaptionChanged(2);}
-function onCaptionChanged3() {onCaptionChanged(3);}
-function onCaptionChanged4() {onCaptionChanged(4);}
-function onCaptionChanged5() {onCaptionChanged(5);}
-function onCaptionChanged6() {onCaptionChanged(6);}
-function onCaptionChanged7() {onCaptionChanged(7);}
-function onCaptionChanged8() {onCaptionChanged(8);}
-function onCaptionChanged9() {onCaptionChanged(9);}
-
-function onCaptionChanged(slotIndex)
-{
-    callDBus("org.andtru.wkdocker",
-             "/docker",
-             "org.andtru.wkdocker.DockerDaemon",
-             "onCaptionChanged",
-             slotIndex,
-             clientList[slotIndex]["WindowID"].caption
-            );
-}
-
-/* Called after the user selects Undock All from
-   the system tray icon's context menu.
-*/
 function undockAll()
 {
     for (var i = 0; i < NUM_SLOTS; ++i) {
-        clientList[i] = {};
-        clientValid[i] = false;
+        undockWindow(i);
     }
 }
 
-/* Close a window by selecting the option from the
-   context menu.
-*/
-function closeWindow(slotIndex)
+/* Fetch this window's settings from the daemon and apply them. */
+function getAvailableSetup(slotIndex)
 {
-    clientList[slotIndex]["WindowID"].closeWindow();
+    if (!validSlot(slotIndex)) {
+        return;
+    }
+    callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "requestSetup", slotIndex,
+               function(a, skipPager, skipTaskbar, iconifyIfMinimized, lockToDesktop, sticky) {
+        if (!validSlot(a)) {
+            return;
+        }
+        var slot = slots[a];
+        slot.skipPager = skipPager;
+        slot.skipTaskbar = skipTaskbar;
+        slot.iconifyIfMinimized = iconifyIfMinimized;
+        slot.lockToDesktop = lockToDesktop;
+        slot.window.onAllDesktops = sticky;
+
+        if (!slot.initialized) {
+            // First setup after docking: send the window to the tray
+            slot.initialized = true;
+            slot.iconified = true;
+            slot.window.minimized = true;
+        }
+        applyVisibility(slot);
+    });
 }
 
+/* Bound to the user's hotkey: dock the currently active window. */
+function pickWindow()
+{
+    var w = workspace.activeWindow;
+    if (!w) {
+        return;
+    }
+
+    if (slotOf(w) >= 0) {
+        callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "addNewWindow", ALREADY_DOCKED, w.resourceClass, "", "");
+        return;
+    }
+
+    if (!w.normalWindow) {
+        callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "addNewWindow", NOT_NORMAL_WINDOW, w.resourceClass, "", "");
+        return;
+    }
+
+    for (var i = 0; i < NUM_SLOTS; ++i) {
+        if (slots[i] === null) {
+            var slot = {
+                window: w,
+                initialized: false,
+                iconified: false,
+                skipPager: false,
+                skipTaskbar: false,
+                iconifyIfMinimized: true,
+                lockToDesktop: true
+            };
+
+            // Closures carry the window, so we always look up its
+            // *current* slot rather than the one it was docked in.
+            slot.onMinimized = function() { onMinimizedChanged(w); };
+            slot.onCaption = function() { onCaptionChanged(w); };
+            w.minimizedChanged.connect(slot.onMinimized);
+            w.captionChanged.connect(slot.onCaption);
+
+            slots[i] = slot;
+            callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "addNewWindow", i, w.resourceClass, w.caption, w.desktopFileName || "");
+            return;
+        }
+    }
+
+    callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "addNewWindow", SLOTS_FULL, w.resourceClass, "", "");
+}
+
+/* The user minimized/restored a docked window by other means (title bar,
+   taskbar, etc.). Honour the "Iconify when minimized" option.
+*/
+function onMinimizedChanged(w)
+{
+    var i = slotOf(w);
+    if (i < 0) {
+        return;
+    }
+    var slot = slots[i];
+    if (w.minimized) {
+        if (slot.iconifyIfMinimized) {
+            slot.iconified = true;
+        }
+    } else {
+        slot.iconified = false;
+    }
+    applyVisibility(slot);
+}
+
+function onCaptionChanged(w)
+{
+    var i = slotOf(w);
+    if (i >= 0) {
+        callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "onCaptionChanged", i, w.caption);
+    }
+}
+
+function onWindowRemoved(w)
+{
+    var i = slotOf(w);
+    if (i < 0) {
+        return;
+    }
+    var slot = slots[i];
+    slots[i] = null;
+    disconnectSlot(slot);
+    callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "onClientClosed", i);
+}
+
+function closeWindow(slotIndex)
+{
+    if (validSlot(slotIndex)) {
+        slots[slotIndex].window.closeWindow();
+    }
+}
+
+workspace.windowRemoved.connect(onWindowRemoved);
+
 registerShortcut("dockerPickWindow", "dockerPickWindow", "Meta+Shift+P", pickWindow);
-registerShortcut("dockerCommandAvailable", "dockerCommandAvailable", "", dockerCommandAvailable)
+registerShortcut("dockerCommandAvailable", "dockerCommandAvailable", "", dockerCommandAvailable);

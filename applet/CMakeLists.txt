@@ -35,12 +35,11 @@ target_link_libraries(WKDockerApp
                       Qt${QT_VERSION_MAJOR}::Widgets
                       Qt${QT_VERSION_MAJOR}::DBus)
 
-include(GNUInstallDirs)
 install(TARGETS WKDockerApp
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 configure_file(dbus-service/org.andtru.wkdocker.service.in
-               ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service)
+               ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.andtru.wkdocker.service
         DESTINATION ${KDE_INSTALL_DBUSSERVICEDIR})

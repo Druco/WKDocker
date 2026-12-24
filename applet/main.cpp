@@ -30,9 +30,11 @@ int main(int argc, char *argv[])
     app.setApplicationName(Constants::APP_NAME);
     app.setApplicationVersion(Constants::APP_VERSION);
 
-    DockerDaemon d;
-
     app.setQuitOnLastWindowClosed(false);
+
+    DockerDaemon d;
+    if (!d.registerOnBus())
+        return 1;
 
     return app.exec();
 }

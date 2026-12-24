@@ -22,56 +22,69 @@
 #include <QImageReader>
 #include <QMessageBox>
 #include <QPixmap>
-#include <QTime>
+#include <QSettings>
+#include <QStandardPaths>
 
 #include "trayitem.h"
 
-TrayItem::TrayItem(int slotIndex, QString windowName, QString windowTitle, ConfigSettings *configFile) :
-    m_configFile(configFile)
+TrayItem::TrayItem(int slotIndex, const QString &windowName, const QString &windowTitle,
+                   const QString &desktopFileName, ConfigSettings *configFile) :
+    m_slotIndex(slotIndex),
+    m_configFile(configFile),
+    m_dockedAppName(windowName),
+    m_desktopFileName(desktopFileName),
+    m_windowTitle(windowTitle)
 {
-    m_customIcon = false;
-    m_slotIndex = slotIndex;
-
-    m_dockedAppName = windowName;
-    m_windowTitle = windowTitle;
-
-    updateTitle();
-
-    createContextMenu();
-    this->show();
-
-    connect(this, &QSystemTrayIcon::activated, this, &TrayItem::toggleWindow);
-
     QString path;
     configFile->getConfigItem(CUSTOM_ICON_KEY, path);
     setCustomIcon(path);
+
+    updateTitle();
+    createContextMenu();
+
+    connect(this, &QSystemTrayIcon::activated, this, &TrayItem::onActivated);
+    show();
 }
 
 TrayItem::~TrayItem()
 {
-    // Only the main menu needs to be deleted. The rest of the menus and actions
-    // are children of this menu and Qt will delete all children.
-    delete m_contextMenu;
+    // Only the main menu needs to be deleted; the other menus and actions
+    // are its children. deleteLater() because we may be destroyed while
+    // the menu is still delivering a triggered() signal.
+    m_contextMenu->deleteLater();
 }
 
-#if 0
-TrayItemConfig TrayItem::readConfigGlobals()
+/*
+ * Find an icon for the docked application: first the Icon= entry of its
+ * .desktop file, then a theme icon named after the desktop file or the
+ * window class.
+ */
+QIcon TrayItem::applicationIcon() const
 {
-    TrayItemConfig config;
+    QStringList candidates;
 
-    m_config.beginGroup("_GLOBAL_DEFAULTS");
-      config.sCustomIcon           = m_config.value("CustomIcon",       DEFAULT_CustomIcon).toString();
-      config.iBalloonTimeout       = m_config.value("BalloonTimeout",   DEFAULT_BalloonTimeout).toInt();
-      config.opt[Sticky]           = m_config.value("Sticky",           DEFAULT_Sticky).toBool();
-      config.opt[SkipPager]        = m_config.value("SkipPager",        DEFAULT_SkipPager).toBool();
-      config.opt[SkipTaskbar]      = m_config.value("SkipTaskbar",      DEFAULT_SkipTaskbar).toBool();
-      config.opt[IconifyMinimized] = m_config.value("IconifyMinimized", DEFAULT_IconifyMinimized).toBool();
-      config.opt[LockToDesktop]    = m_config.value("LockToDesktop",    DEFAULT_LockToDesktop).toBool();
-    m_config.endGroup();
+    if (!m_desktopFileName.isEmpty()) {
+        const QString desktopFile = QStandardPaths::locate(QStandardPaths::ApplicationsLocation,
+                                                           m_desktopFileName + ".desktop");
+        if (!desktopFile.isEmpty()) {
+            QSettings entry(desktopFile, QSettings::IniFormat);
+            const QString iconName = entry.value("Desktop Entry/Icon").toString();
+            if (!iconName.isEmpty()) {
+                if (QFile::exists(iconName))
+                    return QIcon(iconName);
+                candidates << iconName;
+            }
+        }
+        candidates << m_desktopFileName;
+    }
+    candidates << m_dockedAppName << m_dockedAppName.toLower();
 
-    return config;
+    for (const QString &name : candidates) {
+        if (!name.isEmpty() && QIcon::hasThemeIcon(name))
+            return QIcon::fromTheme(name);
+    }
+    return QIcon(":/images/question.png");
 }
-#endif
 
 void TrayItem::saveSettingsGlobal()
 {
@@ -85,15 +98,13 @@ void TrayItem::saveSettingsApp()
 
 void TrayItem::setCustomIcon(QString path)
 {
-    m_customIcon = true;
     QPixmap customIcon;
-    if (customIcon.load(path)) {
+    if (!path.isEmpty() && customIcon.load(path)) {
         m_settings.sCustomIcon = path;
+        setIcon(QIcon(customIcon));
     } else {
-        customIcon.load(":/images/question.png");
+        setIcon(applicationIcon());
     }
-
-    setIcon(QIcon(customIcon));
 }
 
 void TrayItem::selectCustomIcon(bool value)
@@ -164,9 +175,12 @@ void TrayItem::setBalloonOnTitleChange(bool value)
     // this only affects the tray icon
 }
 
-void TrayItem::toggleWindow()
+void TrayItem::onActivated(QSystemTrayIcon::ActivationReason reason)
 {
-    emit(toggleHideShow(m_slotIndex));
+    // Only a plain left click toggles. Double clicks also deliver a
+    // Trigger first, and Context is the right-click menu.
+    if (reason == QSystemTrayIcon::Trigger)
+        emit toggleHideShow(m_slotIndex);
 }
 
 void TrayItem::doUndock()
@@ -179,19 +193,21 @@ void TrayItem::doUndock()
  */
 void TrayItem::updateTitle()
 {
-    setToolTip(QString("%1 [%2]").arg(m_windowTitle).arg(m_dockedAppName));
-    bool balloonOnTitleChange;
+    setToolTip(QString("%1 [%2]").arg(m_windowTitle, m_dockedAppName));
+}
+
+void TrayItem::showBalloonIfEnabled()
+{
+    bool balloonOnTitleChange = false;
     m_configFile->getConfigItem(BALLOON_TITLE_CHANGE_KEY, balloonOnTitleChange);
     if (balloonOnTitleChange) {
-        showMessage(m_dockedAppName, m_windowTitle, QSystemTrayIcon::Information, 4000);
+        showMessage(m_dockedAppName, m_windowTitle, QSystemTrayIcon::Information, DEFAULT_BalloonTimeout);
     }
 }
 
 void TrayItem::createContextMenu()
 {
-    bool boolVal;
-    int intVal;
-    QString stringVal;
+    bool boolVal = false;
 
     m_contextMenu = new QMenu();
 
@@ -238,7 +254,7 @@ void TrayItem::createContextMenu()
     m_actionLockToDesktop->setCheckable(true);
     m_configFile->getConfigItem(LOCK_TO_DESKTOP_KEY, boolVal);
     m_actionLockToDesktop->setChecked(boolVal);
-    connect(m_actionLockToDesktop, SIGNAL(toggled(bool)), this, SLOT(setLockToDesktop(bool)));
+    connect(m_actionLockToDesktop, SIGNAL(triggered(bool)), this, SLOT(setLockToDesktop(bool)));
     m_optionsMenu->addAction(m_actionLockToDesktop);
 
     m_actionBalloonOnTitleChange = new QAction(tr("Balloon on title changes"), m_optionsMenu);
@@ -262,7 +278,6 @@ void TrayItem::createContextMenu()
     m_actionSaveSettingsGlobal = new QAction(tr("Global (all new)"), m_defaultsMenu);
     connect(m_actionSaveSettingsGlobal, SIGNAL(triggered()), this, SLOT(saveSettingsGlobal()));
     m_defaultsMenu->addAction(m_actionSaveSettingsGlobal);
-    connect(m_actionSaveSettingsApp, SIGNAL(triggered()), this, SLOT(saveSettingsApp()));
 
     m_optionsMenu->addMenu(m_defaultsMenu);
 
@@ -277,8 +292,11 @@ void TrayItem::createContextMenu()
 
 void TrayItem::changeWindowTitle(QString newTitle)
 {
+    if (newTitle == m_windowTitle)
+        return;
     m_windowTitle = newTitle;
     updateTitle();
+    showBalloonIfEnabled();
 }
 
 void TrayItem::closeWindow()

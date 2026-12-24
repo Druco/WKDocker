@@ -75,7 +75,8 @@ class TrayItem : public QSystemTrayIcon
     Q_OBJECT
 
 public:
-    TrayItem(int slotNumber, QString windowName, QString windowTitle, ConfigSettings *configFile);
+    TrayItem(int slotNumber, const QString &windowName, const QString &windowTitle,
+             const QString &desktopFileName, ConfigSettings *configFile);
     ~TrayItem();
 
     void changeWindowTitle(QString newTitle);
@@ -91,7 +92,7 @@ public slots:
     void setBalloonOnTitleChange(bool value);
 
 private slots:
-    void toggleWindow();
+    void onActivated(QSystemTrayIcon::ActivationReason reason);
     void doUndock();
     void saveSettingsGlobal();
     void saveSettingsApp();
@@ -106,21 +107,17 @@ signals:
     void closeWindow(int);
 
 private:
-    int  nonZeroBalloonTimeout();
-    TrayItemConfig readConfigGlobals();
-
     void updateTitle();
+    void showBalloonIfEnabled();
+    QIcon applicationIcon() const;
     void createContextMenu();
 
-    bool m_customIcon;
-
-    DockerDaemon *m_parent;
     int m_slotIndex;
     ConfigSettings *m_configFile;
     TrayItemSettings m_settings;
 
-    long m_desktop;
     QString m_dockedAppName;
+    QString m_desktopFileName;
     QString m_windowTitle;
 
     QMenu *m_contextMenu;
