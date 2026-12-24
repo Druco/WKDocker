@@ -37,8 +37,14 @@ To build the KWin script
 $ cd <top level directory>
 $ cd kwin_script
 $ make
-$ sudo make install
+$ sudo make install        # system-wide, or:
+$ make install-user        # per-user via kpackagetool6
 ```
+
+Use only one of the two. A copy in `~/.local/share/kwin/scripts`
+overrides the system-wide one, so a stale user copy will shadow
+an updated system install. After updating the script, disable and
+re-enable it in System Settings (or log out and back in).
 
 To build the daemon
 ```sh
@@ -46,10 +52,16 @@ $ cd <top level directory>
 $ cd applet
 $ mkdir build
 $ cd build
-$ cmake ..
+$ cmake .. -DCMAKE_INSTALL_PREFIX=/usr
 $ make
-$ sudo make install
+$ sudo make install        # system-wide, or:
+$ make install-user        # per-user via kpackagetool6
 ```
+
+Use only one of the two. A copy in `~/.local/share/kwin/scripts`
+overrides the system-wide one, so a stale user copy will shadow
+an updated system install. After updating the script, disable and
+re-enable it in System Settings (or log out and back in).
 
 Using KDE system settings, go to
 Window Management->KWin Scripts,

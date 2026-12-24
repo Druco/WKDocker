@@ -4,3 +4,7 @@ applet/CMakeLists.txt.user
 
 # Emacs Backup files
 *~
+
+# Build output
+kwin_script/Docker.kwinscript
+*.code-workspace

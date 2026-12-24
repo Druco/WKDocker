@@ -25,11 +25,9 @@
 #include "configsettings.h"
 
 #include <QObject>
-#include <QtDBus/QDBusConnection>
 #include <QSettings>
-#include <QDBusInterface>
-#include <QMainWindow>
 #include <QQueue>
+#include <QString>
 
 class TrayItem;  // Forward reference
 
@@ -42,25 +40,28 @@ struct DockedWindow
 class DockerDaemon : public QObject
 {
     Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.andtru.wkdocker.DockerDaemon")
 
 public:
-    DockerDaemon(QWidget *parent = nullptr);
+    explicit DockerDaemon(QObject *parent = nullptr);
     ~DockerDaemon();
 
-    Q_SCRIPTABLE void addNewWindow(int slotIndex, QString windowName, QString windowTitle);
+    // Registers the D-Bus service. Returns false if another instance owns it.
+    bool registerOnBus();
+
+    Q_SCRIPTABLE void addNewWindow(int slotIndex, const QString &windowName,
+                                   const QString &windowTitle, const QString &desktopFileName);
     Q_SCRIPTABLE void requestSetup(int slotIndexIn,
-                                  int &slotIndexOut,
-                                  bool &skipPager,
-                                  bool &skipTaskbar,
-                                  bool &iconifyIfMinimized,
-                                  bool &lockToDeskTop,
-                                  bool &sticky);
+                                   int &slotIndexOut,
+                                   bool &skipPager,
+                                   bool &skipTaskbar,
+                                   bool &iconifyIfMinimized,
+                                   bool &lockToDeskTop,
+                                   bool &sticky);
 
-    Q_SCRIPTABLE void onManualMinimizeChange(int slotIndex, bool minimized);
     Q_SCRIPTABLE void onClientClosed(int slotIndex);
-    Q_SCRIPTABLE void onCaptionChanged(int slotIndex, QString newTitle);
-    Q_SCRIPTABLE void requestCommand(int &slotIndex, int &command);
-
+    Q_SCRIPTABLE void onCaptionChanged(int slotIndex, const QString &newTitle);
+    Q_SCRIPTABLE void requestCommand(int &slotIndex, int &command, int &pending);
 
 public slots:
     void about();
@@ -71,15 +72,11 @@ public slots:
     void toggleHideShow(int slotIndex);
 
 private:
-    QSettings m_configFile;
-    QDBusInterface m_iface;
-    const char *getSlotCommand(int slotIndex);
-    DockedWindow *m_dockedWindows[NUM_SLOTS];
-
     /* The values in this enum must match the constants defined
        in the 'main.js' file of the kwin script.
     */
     enum Command {
+        NoCommand = 0,
         ToggleWindowState = 4001,
         UndockWindow,
         UndockAll,
@@ -93,6 +90,12 @@ private:
         Command command;
     };
 
+    bool validSlot(int slotIndex) const;
+    void sendCommand(int slotIndex, Command command);
+    void removeSlot(int slotIndex);
+
+    QSettings m_configFile;
+    DockedWindow *m_dockedWindows[NUM_SLOTS] = {};
     QQueue<CommandStruct> m_commandQueue;
 };
 #endif // DOCKERDAEMON_H

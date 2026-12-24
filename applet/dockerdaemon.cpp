@@ -32,39 +32,93 @@
 #include "dockerdaemon.h"
 #include "trayitem.h"
 #include "constants.h"
-#include <QMainWindow>
-#include <QMessageBox>
+
 #include <QApplication>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QMessageBox>
+#include <QPixmap>
 
-#define SCRIPT_SERVICE_NAME "org.kde.kglobalaccel"
+static const char *SERVICE_NAME = "org.andtru.wkdocker";
+static const char *OBJECT_PATH  = "/docker";
 
-/* Constructor */
-DockerDaemon::DockerDaemon(QWidget *parent)
-    : m_iface(QDBusInterface(SCRIPT_SERVICE_NAME, "/component/kwin"))
+DockerDaemon::DockerDaemon(QObject *parent)
+    : QObject(parent)
 {
-    // Setup the DBus connection interface
-    auto connection = QDBusConnection::sessionBus();
-
-    if (!connection.isConnected()) {
-        qWarning("Cannot connect to the D-Bus session bus.\n"
-                 "To start it, run:\n"
-                 "\teval `dbus-launch --auto-syntax`\n");
-        return;
-    }
-    for (int i=0; i<NUM_SLOTS; i++) {
-        m_dockedWindows[i] = NULL;
-    }
-
-    // register DBus object at org.kde.myapp/foobar
-    QDBusConnection::sessionBus().registerService("org.andtru.wkdocker");
-    QDBusConnection::sessionBus().registerObject("/docker", this, QDBusConnection::ExportScriptableContents);
 }
 
-// Deconstructor
 DockerDaemon::~DockerDaemon()
 {
-    QDBusConnection::sessionBus().unregisterObject("/docker");
-    QDBusConnection::sessionBus().unregisterService("org.andtru.wkdocker");
+    for (int i = 0; i < NUM_SLOTS; ++i) {
+        if (m_dockedWindows[i]) {
+            delete m_dockedWindows[i]->item;
+            delete m_dockedWindows[i]->config;
+            delete m_dockedWindows[i];
+        }
+    }
+    QDBusConnection::sessionBus().unregisterObject(OBJECT_PATH);
+    QDBusConnection::sessionBus().unregisterService(SERVICE_NAME);
+}
+
+bool DockerDaemon::registerOnBus()
+{
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        qWarning("Cannot connect to the D-Bus session bus.");
+        return false;
+    }
+    if (!bus.registerObject(OBJECT_PATH, this, QDBusConnection::ExportScriptableContents)) {
+        qWarning("Cannot register D-Bus object %s", OBJECT_PATH);
+        return false;
+    }
+    if (!bus.registerService(SERVICE_NAME)) {
+        qWarning("Cannot register D-Bus service %s (already running?)", SERVICE_NAME);
+        return false;
+    }
+    return true;
+}
+
+bool DockerDaemon::validSlot(int slotIndex) const
+{
+    return slotIndex >= 0 && slotIndex < NUM_SLOTS && m_dockedWindows[slotIndex] != nullptr;
+}
+
+/*
+ * Queue a command for the kwin script and poke it via its keyless
+ * global shortcut. The call is asynchronous so the tray UI never
+ * blocks waiting on kglobalaccel/KWin.
+ */
+void DockerDaemon::sendCommand(int slotIndex, Command command)
+{
+    m_commandQueue.enqueue({slotIndex, command});
+
+    QDBusMessage msg = QDBusMessage::createMethodCall("org.kde.kglobalaccel",
+                                                      "/component/kwin",
+                                                      "org.kde.kglobalaccel.Component",
+                                                      "invokeShortcut");
+    msg << QStringLiteral("dockerCommandAvailable");
+    QDBusConnection::sessionBus().asyncCall(msg);
+}
+
+/*
+ * Delete the tray item and config for a slot. deleteLater() is used
+ * because this is often reached from a signal emitted by the TrayItem
+ * itself (e.g. its context menu), and deleting it synchronously there
+ * is a use-after-free.
+ */
+void DockerDaemon::removeSlot(int slotIndex)
+{
+    if (!validSlot(slotIndex))
+        return;
+    DockedWindow *w = m_dockedWindows[slotIndex];
+    m_dockedWindows[slotIndex] = nullptr;
+
+    w->item->disconnect(this);
+    w->item->hide();
+    w->item->deleteLater();
+    w->config->deleteLater();
+    delete w;
 }
 
 /*
@@ -74,55 +128,63 @@ DockerDaemon::~DockerDaemon()
  * TrayItem to provide the SystemTray icon and user I/O. Then update the configuration
  * to the kwin script so it knows how to react.
  */
-void DockerDaemon::addNewWindow(int slotIndex, QString windowName, QString windowTitle)
+void DockerDaemon::addNewWindow(int slotIndex, const QString &windowName,
+                                const QString &windowTitle, const QString &desktopFileName)
 {
     if (slotIndex == ALREADY_DOCKED) {
-        QMessageBox::critical(0, qApp->applicationName(), "Window already docked");
+        QMessageBox::warning(nullptr, qApp->applicationName(), tr("Window already docked"));
         return;
     } else if (slotIndex == SLOTS_FULL) {
-        QMessageBox::critical(0, qApp->applicationName(), "Maximum number of windows already docked");
+        QMessageBox::warning(nullptr, qApp->applicationName(),
+                             tr("Maximum number of windows (%1) already docked").arg(NUM_SLOTS));
         return;
     } else if (slotIndex == NOT_NORMAL_WINDOW) {
-        QMessageBox::critical(0, qApp->applicationName(), "Selected window isn't a normal window");
+        QMessageBox::warning(nullptr, qApp->applicationName(), tr("Selected window isn't a normal window"));
         return;
-    } else if (slotIndex < 0 || slotIndex >= NUM_SLOTS)
+    } else if (slotIndex < 0 || slotIndex >= NUM_SLOTS) {
         return;
+    }
+
+    // Stale entry (e.g. a close notification was lost): replace it
+    removeSlot(slotIndex);
 
     DockedWindow *currentWindow = new DockedWindow;
     currentWindow->config = new ConfigSettings(m_configFile, windowName);
-    currentWindow->item = new TrayItem(slotIndex, windowName, windowTitle, currentWindow->config);
+    currentWindow->item = new TrayItem(slotIndex, windowName, windowTitle, desktopFileName,
+                                       currentWindow->config);
     m_dockedWindows[slotIndex] = currentWindow;
-    connect(currentWindow->item, SIGNAL(about()), this, SLOT(about()));
-    connect(currentWindow->item, SIGNAL(updateConfiguration(int)), this, SLOT(updateConfiguration(int)));
-    connect(currentWindow->item, SIGNAL(closeWindow(int)), this, SLOT(closeWindow(int)));
-    connect(currentWindow->item, SIGNAL(doUndockAll()), this, SLOT(doUndockAll()));
-    connect(currentWindow->item, SIGNAL(doUndock(int)), this, SLOT(doUndock(int)));
-    connect(currentWindow->item, SIGNAL(toggleHideShow(int)), this, SLOT(toggleHideShow(int)));
+
+    TrayItem *item = currentWindow->item;
+    connect(item, &TrayItem::about, this, &DockerDaemon::about);
+    connect(item, &TrayItem::updateConfiguration, this, &DockerDaemon::updateConfiguration);
+    connect(item, qOverload<int>(&TrayItem::closeWindow), this, &DockerDaemon::closeWindow);
+    connect(item, &TrayItem::doUndockAll, this, &DockerDaemon::doUndockAll);
+    connect(item, qOverload<int>(&TrayItem::doUndock), this, &DockerDaemon::doUndock);
+    connect(item, &TrayItem::toggleHideShow, this, &DockerDaemon::toggleHideShow);
 
     updateConfiguration(slotIndex);
 }
 
-// Handle an updateConfiguration call from the kwin script
+// Tell the kwin script that new settings are available for a slot
 void DockerDaemon::updateConfiguration(int slotIndex)
 {
-    if (m_iface.isValid()) {
-        const CommandStruct c = {slotIndex, SetupAvailable};
-        m_commandQueue.enqueue(c);
-        m_iface.call("invokeShortcut", "dockerCommandAvailable");
-        return;
-    }
+    if (validSlot(slotIndex))
+        sendCommand(slotIndex, SetupAvailable);
 }
 
 // Handle a requestCommand from the kwin script.
-void DockerDaemon::requestCommand(int &slotIndex, int &command) {
-    if (!m_commandQueue.isEmpty()) {
-        struct CommandStruct commandStruct = m_commandQueue.dequeue();
-        slotIndex = commandStruct.slotIndex;
-        command = commandStruct.command;
+void DockerDaemon::requestCommand(int &slotIndex, int &command, int &pending)
+{
+    if (m_commandQueue.isEmpty()) {
+        slotIndex = -1;
+        command = NoCommand;
     } else {
-        printf("requestCommand: queue was empty\n");
+        const CommandStruct c = m_commandQueue.dequeue();
+        slotIndex = c.slotIndex;
+        command = c.command;
     }
-};
+    pending = m_commandQueue.size();
+}
 
 // Handle a request for setup configuration from the kwin script
 void DockerDaemon::requestSetup(int slotIndexIn,
@@ -133,6 +195,16 @@ void DockerDaemon::requestSetup(int slotIndexIn,
                                 bool &lockToDeskTop,
                                 bool &sticky)
 {
+    skipPager = DEFAULT_SkipPager;
+    skipTaskbar = DEFAULT_SkipTaskbar;
+    iconifyIfMinimized = DEFAULT_IconifyIfMinimized;
+    lockToDeskTop = DEFAULT_LockToDesktop;
+    sticky = DEFAULT_Sticky;
+
+    if (!validSlot(slotIndexIn)) {
+        slotIndexOut = -1;   // script ignores invalid slots
+        return;
+    }
     slotIndexOut = slotIndexIn;
     ConfigSettings *currentConfig = m_dockedWindows[slotIndexIn]->config;
 
@@ -143,90 +215,55 @@ void DockerDaemon::requestSetup(int slotIndexIn,
     currentConfig->getConfigItem(STICKY_KEY, sticky);
 }
 
-// Possible future enhancement - In case we need to keep track for some reason in the future
-void DockerDaemon::onManualMinimizeChange(int slotIndex, bool minimized)
-{
-}
-
-/*
- * onClientClosed
- * Shut down and delete artifacts for a window when the user
- * closes it
- */
+// The user closed a docked window: drop its tray icon.
 void DockerDaemon::onClientClosed(int slotIndex)
 {
-    DockedWindow *currentWindow = m_dockedWindows[slotIndex];
-
-    if (currentWindow == NULL)
-        return;
-    delete currentWindow->config;
-    delete currentWindow->item;
-    delete currentWindow;
-    m_dockedWindows[slotIndex] = NULL;
+    removeSlot(slotIndex);
 }
 
 /*
  * onCaptionChanged
  * Notify the TrayItem instance when the caption (window title)
- * changes, so it can update the tooltip and possibly put up
- * a temporary notification window (if the 'Balloon on Title Changes'
- * flag is set.
+ * changes, so it can update the tooltip and possibly show a
+ * notification (if 'Balloon on title changes' is set).
  */
-void DockerDaemon::onCaptionChanged(int slotIndex, QString newTitle)
+void DockerDaemon::onCaptionChanged(int slotIndex, const QString &newTitle)
 {
-    m_dockedWindows[slotIndex]->item->changeWindowTitle(newTitle);
+    if (validSlot(slotIndex)) {
+        m_dockedWindows[slotIndex]->item->changeWindowTitle(newTitle);
+    } else if (slotIndex >= 0 && slotIndex < NUM_SLOTS) {
+        // The script thinks this window is docked but we have no tray
+        // icon for it (e.g. the daemon was restarted). Hand the window
+        // back to the user instead of leaving it hidden with no icon.
+        sendCommand(slotIndex, UndockWindow);
+    }
 }
 
-/*
- * toggleHideShow
- * Notify the kwin script to iconify or activate
- * the window (depending on whether it is currently
- * active or not.
- */
 void DockerDaemon::toggleHideShow(int slotIndex)
 {
-    m_commandQueue.enqueue( {slotIndex, ToggleWindowState});
-    m_iface.call("invokeShortcut", "dockerCommandAvailable");
+    if (validSlot(slotIndex))
+        sendCommand(slotIndex, ToggleWindowState);
 }
 
-/*
- * doUndock
- * Clean up config data, remove the TrayItem instance, and
- * notify the kwin script when the user requests that the
- * window be undocked.
- */
 void DockerDaemon::doUndock(int slotIndex)
 {
-    DockedWindow *currentWindow = m_dockedWindows[slotIndex];
-    if (currentWindow != NULL) {
-        m_commandQueue.enqueue( {slotIndex, UndockWindow});
-        m_iface.call("invokeShortcut", "dockerCommandAvailable");
-
-        delete currentWindow->config;
-        delete currentWindow->item;
-        delete currentWindow;
-        m_dockedWindows[slotIndex] = NULL;
+    if (validSlot(slotIndex)) {
+        sendCommand(slotIndex, UndockWindow);
+        removeSlot(slotIndex);
     }
 }
 
 void DockerDaemon::doUndockAll()
 {
-    for (int i; i < NUM_SLOTS; i++) {
-        if (m_dockedWindows[i] != NULL) {
-            doUndock(i);
-        }
+    for (int i = 0; i < NUM_SLOTS; i++) {
+        doUndock(i);
     }
 }
 
-/*
- * closeWindow
- * Notify the kwin script that the user wants
- * to close the window.
- */
 void DockerDaemon::closeWindow(int slotIndex)
 {
-    m_commandQueue.enqueue({slotIndex, CloseWindow});
-    m_iface.call("invokeShortcut", "dockerCommandAvailable");
+    if (validSlot(slotIndex))
+        sendCommand(slotIndex, CloseWindow);
 }
 
 void DockerDaemon::about()
@@ -234,11 +271,10 @@ void DockerDaemon::about()
     QMessageBox aboutBox;
 
     aboutBox.setIconPixmap(QPixmap(":/images/kdocker.png"));
-    aboutBox.setWindowTitle(tr("About %1 - %2").arg(qApp->applicationName()).arg(qApp->applicationVersion()));
+    aboutBox.setWindowTitle(tr("About %1 - %2").arg(qApp->applicationName(), qApp->applicationVersion()));
     aboutBox.setText(Constants::ABOUT_MESSAGE);
-    aboutBox.setInformativeText(tr("See %1 for more information.").arg("<a href=\"https://github.com/user-none/KDocker\">https://github.com/user-none/KDocker</a>"));
-
+    aboutBox.setInformativeText(tr("Based on KDocker: %1")
+                                .arg("<a href=\"https://github.com/user-none/KDocker\">https://github.com/user-none/KDocker</a>"));
     aboutBox.setStandardButtons(QMessageBox::Ok);
     aboutBox.exec();
 }
-
